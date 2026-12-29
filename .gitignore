@@ -9,6 +9,9 @@ __pycache__/
 build/
 dist/
 .env
+token.dpapi
+service.lock
+/models/
 *.onnx
 *.onnx.data
 *.safetensors

@@ -6,7 +6,7 @@ from typing import Any
 
 from . import __version__
 from .config import Settings
-from .contracts import Adapter, ModelSpec, ModelStore, discover
+from .contracts import Adapter, Device, ModelSpec, ModelStore, discover
 from .errors import Failure
 from .pipeline import Entry
 from .runtime import available
@@ -35,6 +35,7 @@ class Scheduler:
         self.supported = available(settings.device)
         self.lock = asyncio.Lock()
         self.resident: dict[ModelSpec, Worker] = {}
+        self.actual: dict[ModelSpec, Device | None] = {}
         self.expiry: dict[ModelSpec, asyncio.TimerHandle] = {}
         self.closing: set[asyncio.Task[None]] = set()
         self.failed_devices: set[ModelSpec] = set()
@@ -64,13 +65,15 @@ class Scheduler:
                     and device in spec.devices
                     and spec not in self.failed_devices
                     and self._ready(spec),
-                    "loaded": spec in self.resident,
+                    "loaded": spec in self.actual,
+                    "actualDevice": self.actual.get(spec),
                 }
                 for spec in (item.spec for item in self.registry.values())
             ],
         }
 
     def _expire(self, spec: ModelSpec, *, force: bool = False) -> None:
+        self.actual.pop(spec, None)
         if handle := self.expiry.pop(spec, None):
             handle.cancel()
         if worker := self.resident.pop(spec, None):
@@ -80,7 +83,7 @@ class Scheduler:
 
     async def _drain(self) -> None:
         if self.closing:
-            await asyncio.gather(*self.closing)
+            await asyncio.shield(asyncio.gather(*self.closing))
 
     async def close(self) -> None:
         for spec in list(self.resident):
@@ -120,15 +123,17 @@ class Scheduler:
             self._expire(spec, force=True)
             raise
         self.failed_devices.discard(spec)
+        self.actual[spec] = result["device"]
         self.expiry[spec] = asyncio.get_running_loop().call_later(self.settings.idle_seconds, self._expire, spec)
         return result
 
-    async def predict(self, entries: list[Entry], payload: bytes | str) -> InferenceResponse:
+    async def predict(self, entries: list[Entry], payload: bytes | str) -> tuple[InferenceResponse, Device | None]:
         try:
             adapters = [self.registry[(entry.task, entry.model_name)] for entry in entries]
         except KeyError:
             raise Failure(422, "unknown_model") from None
         response: InferenceResponse = {}
+        verified = True
         async with self.lock:
             for entry, adapter in zip(entries, adapters, strict=True):
                 for attempt in range(2):
@@ -142,6 +147,7 @@ class Scheduler:
                             raise
                         await self.close()  # Reclaim all idle allocations and retry the same model once.
                 response[entry.task] = result["value"]
+                verified &= result["device"] == self.settings.device
                 if isinstance(payload, bytes):
                     response.update(imageWidth=result["width"], imageHeight=result["height"])
-        return response
+        return response, self.settings.device if verified else None

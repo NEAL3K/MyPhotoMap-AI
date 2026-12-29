@@ -19,6 +19,7 @@ def available(device: Device) -> bool:
 class OrtRuntime:
     def __init__(self, device: Device):
         self.device = device
+        self.verified: Device | None = None
 
     def session(self, model: Path | bytes, *, options: Any = None) -> Any:
         if not available(self.device):
@@ -35,6 +36,7 @@ class OrtRuntime:
         if self.device == "directml":
             options.enable_mem_pattern = False
         elif self.device == "cuda":
+            ort.preload_dlls(directory="")
             provider_options["use_tf32"] = "0"
 
         # ORT can silently create a CPU-only session on driver/DLL errors.
@@ -48,4 +50,5 @@ class OrtRuntime:
         session.disable_fallback()
         if session.get_providers()[:1] != [provider]:
             raise DeviceUnavailable
+        self.verified = self.device
         return session

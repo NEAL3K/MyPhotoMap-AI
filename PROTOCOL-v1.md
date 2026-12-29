@@ -16,9 +16,19 @@ Example capabilities (illustrative identities only, never built in)
 Only registered tasks appear. Check ready per (task, modelName). It indicates local
 availability for the selected device, not residency. Compare all identity fields before
 reusing results. Additional status fields may appear. No implicit model or device swaps.
+device is the configured target (cpu, directml, cuda). loaded is true after a successful
+prediction while still resident. actualDevice is null until an ONNX session has been
+verified, and returns to null at unload. The X-PhotoMap-AI-Device response header on
+successful /predict reports the verified primary provider for that request only. If
+any task lacks verification the header is absent. Individual operators can still run on
+CPU. A client requiring a specific device must check this header before using the result.
 
 POST multipart/form-data, field entries contains one JSON object. Include exactly one
 field text (nonempty UTF-8) or image (file, upright sRGB JPEG/PNG without metadata).
+Text-only URL-encoded forms are also accepted. Each field is limited to 16 KiB,
+the complete multipart request to 16 MiB, and previews to 16,777,216 pixels with
+an 8,192 pixel maximum edge. Four concurrent requests including queued work are
+accepted by default. The request timeout includes upload, queuing, load and inference.
 Copy one entries line, substituting modelName from capabilities.
 
 ```jsonl
@@ -45,6 +55,17 @@ busy 429, unavailable device 503, timeout 504, invalid model result 502. No /che
 /represent on this service. Original Immich ML v4.0.1 lacks these extensions and auth.
 Require a separately selected legacy profile with known identity. Never downgrade after
 auth failure or infer support for Gemma or OCR v6 from ping.
+
+### Compatibility evidence
+
+The [v4.0.1 model list](https://github.com/immich-app/immich/blob/276e3c4d6ad2090ae82fbd530a3cef6912ecae1a/machine-learning/immich_ml/models/constants.py)
+and [Windows experiment, section 9](https://github.com/NEAL3K/MyPhotoMap/blob/main/docs/ai-model-benchmarks.md)
+cover ViT-B-16-SigLIP2__webli (visual and textual, 768), PP-OCRv5_mobile (paired
+slots) and buffalo_l (paired slots, 512). Those tests used a Windows-adapted server.
+They establish the wire format only. They do not establish binary compatibility,
+model equivalence or a safe way to forward this service's credentials. EmbeddingGemma 2
+required a custom adapter, and PP-OCRv6 is outside that upstream catalog. This subset
+excludes detection-only outputs and mixed-model pipelines within one task.
 
 ## Python integration contract
 
@@ -73,7 +94,9 @@ Append separate requirements files for adapter-specific dependencies.
   returns the verified immutable model directory or raises FileNotFoundError. No network
   during inference. Agree on filenames and revision per spec with the adapter owners.
 - Core exposes `mpm_ai.main.create_app(settings, *, adapters=None, store=None)` and
-  `mpm_ai.config.Settings.from_env()`. Tests may inject adapters and a store.
+  `mpm_ai.config.Settings.from_env()`. Tests may inject adapters and a store. Use
+  module-level factories for injected adapters so Windows spawn can serialize them.
+  Production workers rediscover registered adapters and match the full ModelSpec.
 - Optional `mpm_ai.model_store.management.router(store)` returns a FastAPI APIRouter.
   Core adds the authenticated /v1/models prefix. Capabilities recheck local readiness
   on every request. Manifest files belong in mpm_ai/adapters/manifests/*.json.

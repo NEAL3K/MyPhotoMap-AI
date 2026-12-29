@@ -38,6 +38,7 @@ def _serve(pipe: Connection, spec: ModelSpec, directory: Path, device: Device, s
             with suppress(OSError):
                 os.dup2(sink.fileno(), fd)
     model: Model | None = None
+    runtime = OrtRuntime(device)
     try:
         while (request := pipe.recv()) is not None:
             raw, options = request
@@ -46,10 +47,10 @@ def _serve(pipe: Connection, spec: ModelSpec, directory: Path, device: Device, s
                 width, height = (0, 0) if isinstance(payload, str) else payload.size
                 if model is None:
                     adapter = supplied or next(item for item in discover() if item.spec == spec)
-                    model = adapter.load(directory, OrtRuntime(device))
+                    model = adapter.load(directory, runtime)
                 value = model.predict(payload, options)
                 validate(value, spec, width, height)
-                reply = {"value": value, "width": width, "height": height}
+                reply = {"value": value, "width": width, "height": height, "device": runtime.verified}
                 pipe.send_bytes(json.dumps(reply, ensure_ascii=False, allow_nan=False).encode())
                 del payload, raw, request, reply, value
             except Exception as exc:

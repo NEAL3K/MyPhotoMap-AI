@@ -140,8 +140,21 @@ def create_app(
             async with asyncio.timeout(settings.timeout_seconds):
                 raw, payload = await _inputs(request)
                 entries = get_entries(raw, text=isinstance(payload, str))
-                result = await scheduler.predict(entries, payload)
-                return JSONResponse(result)
+                # Once the full body is consumed the next ASGI event is disconnect.
+                job = asyncio.create_task(scheduler.predict(entries, payload))
+                disconnect = asyncio.ensure_future(request.receive())
+                try:
+                    await asyncio.wait((job, disconnect), return_when=asyncio.FIRST_COMPLETED)
+                    if not job.done():
+                        raise Failure(499, "cancelled")
+                    result, device = job.result()
+                finally:
+                    disconnect.cancel()
+                    job.cancel()
+                    await asyncio.gather(job, disconnect, return_exceptions=True)
+                headers: dict[str, str] = {"X-PhotoMap-AI-Device": device} if device is not None else {}
+                headers["Cache-Control"] = "no-store"
+                return JSONResponse(result, headers=headers)
         except Failure as exc:
             return JSONResponse({"detail": exc.code}, exc.status)
         except TimeoutError:
