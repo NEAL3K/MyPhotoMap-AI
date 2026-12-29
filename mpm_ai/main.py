@@ -1,260 +1,154 @@
+"""Immich ML endpoints adapted 2026-12-30 for authenticated loopback use. See NOTICE.md."""
+
 import asyncio
-import gc
-import os
-import signal
-import time
-from concurrent.futures import ThreadPoolExecutor
+import hmac
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import asynccontextmanager
-from functools import partial
-from typing import Any, AsyncGenerator, Callable
-from zipfile import BadZipFile
+from typing import Any
 
-import orjson
-from fastapi import Depends, FastAPI, File, Form, HTTPException
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
-from onnxruntime.capi.onnxruntime_pybind11_state import InvalidProtobuf, NoSuchFile
-from PIL.Image import Image
-from pydantic import TypeAdapter, ValidationError
-from starlette.formparsers import MultiPartParser
+from starlette.datastructures import Headers, UploadFile
+from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from immich_ml import allocator
-from immich_ml.models.base import InferenceModel
-from immich_ml.models.transforms import decode_pil
-from immich_ml.sessions.ort import flush_denormals
+from .config import Settings
+from .contracts import Adapter, ModelStore, _optional, open_store
+from .errors import Failure
+from .pipeline import get_entries
+from .scheduler import Scheduler
 
-from .config import PreloadModelData, log, settings
-from .models.base import InferenceEntry
-from .models.cache import ModelCache
-from .pipeline import Clip, FacialRecognition, Ocr, PipelineRequest, Slot
-from .schemas import (
-    FaceDetectionOptions,
-    FaceRecognitionOptions,
-    InferenceResponse,
-    ModelFormat,
-    ModelIdentity,
-    Options,
-    TextDetectionOptions,
-    TextRecognitionOptions,
-    TextualOptions,
-    VisualOptions,
-)
+MAX_BODY = 16 * 1024 * 1024
+MAX_FIELD = 16 * 1024
 
 
-class ORJSONResponse(JSONResponse):
-    def render(self, content: Any) -> bytes:
-        return orjson.dumps(content, option=orjson.OPT_SERIALIZE_NUMPY)
+class PreviewParser(MultiPartParser):
+    # The streaming body cap always fires before a file would reach disk.
+    spool_max_size = MAX_BODY + 1
+    complete = False
+
+    def on_end(self) -> None:
+        self.complete = True
 
 
-PIPELINE_REQUEST = TypeAdapter(PipelineRequest)
-MultiPartParser.spool_max_size = 2**26  # spools to disk if payload is 64 MiB or larger
+class LocalAccess:
+    def __init__(self, app: ASGIApp, settings: Settings):
+        self.app = app
+        self.expected = f"Bearer {settings.token}".encode()
+        self.authority = f"127.0.0.1:{settings.port}"
 
-model_cache = ModelCache()
-thread_pool: ThreadPoolExecutor | None = None
-MODEL_FILE_ERRORS = (InvalidProtobuf, NoSuchFile)
-active_requests = 0
-last_called: float | None = None
-release: asyncio.TimerHandle | None = None
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        host = headers.getlist("host")
+        auth = headers.getlist("authorization")
+        if (
+            not scope.get("client")
+            or scope["client"][0] != "127.0.0.1"
+            or host != [self.authority]
+            or "origin" in headers
+            or "sec-fetch-site" in headers
+        ):
+            await JSONResponse({"detail": "forbidden"}, 403)(scope, receive, send)
+            return
+        if not (scope["method"] == "GET" and scope["path"] == "/ping"):
+            if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin1"), self.expected):
+                await JSONResponse({"detail": "unauthorized"}, 401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    global thread_pool
-    log.info(
-        (
-            "Created in-memory cache with unloading "
-            f"{f'after {settings.model_ttl}s of inactivity' if settings.model_ttl > 0 else 'disabled'}."
-        )
-    )
+async def _inputs(request: Request) -> tuple[str, bytes | str]:
+    content = request.headers.get("content-type", "").partition(";")[0].lower()
+    limit = MAX_BODY if content == "multipart/form-data" else 2 * MAX_FIELD
+    try:
+        if int(request.headers.get("content-length", "0")) > limit:
+            raise Failure(413, "request_too_large")
+
+        async def stream() -> AsyncGenerator[bytes]:
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > limit:
+                    raise Failure(413, "request_too_large")
+                yield chunk
+
+        if content == "multipart/form-data":
+            parser = PreviewParser(request.headers, stream(), max_fields=2, max_files=1, max_part_size=MAX_FIELD)
+            form = await parser.parse()
+            if not parser.complete:
+                await form.close()
+                raise Failure(400, "invalid_form")
+        elif content == "application/x-www-form-urlencoded":
+            form = await FormParser(request.headers, stream(), max_fields=2).parse()
+        else:
+            raise Failure(415, "invalid_content_type")
+    except (MultiPartException, ValueError, KeyError):
+        raise Failure(400, "invalid_form") from None
 
     try:
-        flush_denormals()  # for work that runs on the event loop's own thread
-        if settings.request_threads > 0:
-            # asyncio is a huge bottleneck for performance, so we use a thread pool to run blocking code
-            thread_pool = ThreadPoolExecutor(settings.request_threads, initializer=flush_denormals)
-            log.info(f"Initialized request thread pool with {settings.request_threads} threads.")
-        if settings.model_ttl > 0 and settings.model_ttl_poll_s > 0:
-            asyncio.ensure_future(idle_shutdown_task())
-        if settings.preload is not None:
-            await preload_models(settings.preload)
-            allocator.release()
-        yield
+        entries, image, text = form.get("entries"), form.get("image"), form.get("text")
+        if len(form.multi_items()) != 2 or not isinstance(entries, str) or len(entries.encode()) > MAX_FIELD:
+            raise Failure(422, "invalid_entries")
+        if isinstance(image, UploadFile):
+            return entries, await image.read()
+        if isinstance(text, str) and text.strip() and len(text.encode()) <= MAX_FIELD:
+            return entries, text
+        raise Failure(400, "invalid_input")
     finally:
-        log.handlers.clear()
-        model_cache.clear()
-        if thread_pool is not None:
-            thread_pool.shutdown()
-        gc.collect()
+        await form.close()
 
 
-async def preload_models(preload: PreloadModelData) -> None:
-    requests = [
-        *(PipelineRequest(clip=Clip(textual=Slot(name, TextualOptions()))) for name in _names(preload.clip.textual)),
-        *(PipelineRequest(clip=Clip(visual=Slot(name, VisualOptions()))) for name in _names(preload.clip.visual)),
-        *(
-            PipelineRequest(facial_recognition=FacialRecognition(detection=Slot(name, FaceDetectionOptions())))
-            for name in _names(preload.facial_recognition.detection)
-        ),
-        *(
-            PipelineRequest(facial_recognition=FacialRecognition(recognition=Slot(name, FaceRecognitionOptions())))
-            for name in _names(preload.facial_recognition.recognition)
-        ),
-        *(
-            PipelineRequest(
-                ocr=Ocr(detection=Slot(name, TextDetectionOptions(max_resolution=preload.ocr.max_resolution)))
-            )
-            for name in _names(preload.ocr.detection)
-        ),
-        *(
-            PipelineRequest(ocr=Ocr(recognition=Slot(name, TextRecognitionOptions())))
-            for name in _names(preload.ocr.recognition)
-        ),
-    ]
-    for entry in (entry for request in requests for entry in request.entries()):
-        await _preload(entry)
+def create_app(
+    settings: Settings, *, adapters: Iterable[Adapter] | None = None, store: ModelStore | None = None
+) -> FastAPI:
+    store = store if store is not None else open_store(settings.home / "models")
+    scheduler = Scheduler(settings, store, adapters)
 
-
-async def _preload[O: Options](entry: InferenceEntry[O]) -> None:
-    log.info(f"Preloading: {entry}")
-    model = await load(model_cache.get(entry))
-    await attempt(model, model.build, MODEL_FILE_ERRORS)
-
-
-def _names(setting: str | None) -> list[str]:
-    return [] if setting is None else [name.strip() for name in setting.split(",")]
-
-
-async def update_state() -> AsyncGenerator[None, None]:
-    global active_requests, last_called, release
-    active_requests += 1
-    last_called = time.time()
-    if release is not None:
-        release.cancel()
-        release = None
-    try:
-        yield
-    finally:
-        active_requests -= 1
-        if not active_requests:
-            release = asyncio.get_running_loop().call_later(5, allocator.release)
-
-
-def get_entries(entries: str = Form()) -> list[InferenceEntry[Any]]:
-    try:
-        found = list(PIPELINE_REQUEST.validate_json(entries).entries())
-    except (ValidationError, ValueError) as e:
-        log.error(f"Invalid request format: {e}")
-        raise HTTPException(422, "Invalid request format.")
-    if not found:
-        raise HTTPException(422, "No model task requested.")
-    return found
-
-
-app = FastAPI(lifespan=lifespan)
-
-
-@app.get("/")
-async def root() -> ORJSONResponse:
-    return ORJSONResponse({"message": "Immich ML"})
-
-
-@app.get("/ping")
-def ping() -> PlainTextResponse:
-    return PlainTextResponse("pong")
-
-
-@app.post("/predict", dependencies=[Depends(update_state)])
-async def predict(
-    entries: list[InferenceEntry[Any]] = Depends(get_entries),
-    image: bytes | None = File(default=None),
-    text: str | None = Form(default=None),
-) -> Any:
-    if image is not None:
-        decoded = await run(lambda: decode_pil(image))
-        if decoded.width == 0 or decoded.height == 0:
-            raise HTTPException(400, "Image has zero width or height")
-        inputs: Image | str = decoded
-    elif text is not None:
-        inputs = text
-    else:
-        raise HTTPException(400, "Either image or text must be provided")
-    response = await run_inference(inputs, entries)
-    return ORJSONResponse(response)
-
-
-async def run_inference(payload: Image | str, entries: list[InferenceEntry[Any]]) -> InferenceResponse:
-    read: set[ModelIdentity] = set()
-
-    async def _run_inference[O: Options](entry: InferenceEntry[O]) -> Any:
-        model = model_cache.get(entry, ttl=settings.model_ttl)
-        read.update(model.depends)
-        if missing := [dep for dep in model.depends if dep not in runs]:
-            raise HTTPException(400, f"{entry.model.__name__} depends on output of {missing[0]}")
-        inputs = [payload, *[await runs[dep] for dep in model.depends]]
-        model = await load(model)
-        return await attempt(model, partial(model.predict, *inputs, options=entry.options), MODEL_FILE_ERRORS)
-
-    runs = {entry.model.identity: asyncio.create_task(_run_inference(entry)) for entry in entries}
-    outputs = await asyncio.gather(*runs.values(), return_exceptions=True)
-    for output in outputs:
-        if isinstance(output, BaseException):
-            raise output
-    response: InferenceResponse = {  # a task answers with the output no other model of it reads
-        entry.model.identity[1].value: output
-        for entry, output in zip(entries, outputs)
-        if entry.model.identity not in read
-    }
-    if isinstance(payload, Image):
-        response["imageHeight"], response["imageWidth"] = payload.height, payload.width
-
-    return response
-
-
-async def run[R](func: Callable[[], R]) -> R:
-    if thread_pool is None:
-        return func()
-    return await asyncio.get_running_loop().run_in_executor(thread_pool, func)
-
-
-async def load[O: Options](model: InferenceModel[O]) -> InferenceModel[O]:
-    if not model.loaded:
-        await attempt(model, model.load, (OSError, BadZipFile, *MODEL_FILE_ERRORS))
-    return model
-
-
-async def attempt[O: Options, R](
-    model: InferenceModel[O], func: Callable[[], R], corrupt: tuple[type[Exception], ...]
-) -> R:
-    def _attempt() -> R:
-        if not model.loaded and model.load_attempts > 1:
-            raise HTTPException(500, f"Failed to load model '{model.model_name}'")
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
-            return func()
-        except FileNotFoundError as e:
-            if model.model_format == ModelFormat.ONNX:
-                raise e
-            log.warning(
-                f"{model.model_format.upper()} is available, but model '{model.model_name}' does not support it.",
-                exc_info=e,
-            )
-            model.unload()
-            model.model_format = ModelFormat.ONNX
-            return func()
+            yield
+        finally:
+            await scheduler.close()
 
-    try:
-        return await run(_attempt)
-    except corrupt as e:
-        log.warning(
-            f"Failed to load {model.model_type.replace('_', ' ')} model '{model.model_name}', clearing cache: {e}"
-        )
-        model.unload()
-        model.clear_cache()
-        return await run(_attempt)
+    app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
+    app.add_middleware(LocalAccess, settings=settings)
+    management = _optional("mpm_ai.model_store.management") if _optional("mpm_ai.model_store") else None
+    if management is not None:
+        app.include_router(management.router(store), prefix="/v1/models")
 
+    @app.get("/ping")
+    async def ping() -> PlainTextResponse:
+        return PlainTextResponse("pong")
 
-async def idle_shutdown_task() -> None:
-    while True:
-        if last_called is not None and not active_requests and time.time() - last_called > settings.model_ttl:
-            log.info("Shutting down due to inactivity.")
-            os.kill(os.getpid(), signal.SIGINT)
-            break
-        await asyncio.sleep(settings.model_ttl_poll_s)
+    @app.get("/v1/capabilities")
+    def capabilities() -> dict[str, Any]:
+        return scheduler.capabilities()
+
+    active = 0
+
+    @app.post("/predict")
+    async def predict(request: Request) -> JSONResponse:
+        nonlocal active
+        if active >= settings.max_requests:
+            return JSONResponse({"detail": "busy"}, 429)
+        active += 1
+        try:
+            async with asyncio.timeout(settings.timeout_seconds):
+                raw, payload = await _inputs(request)
+                entries = get_entries(raw, text=isinstance(payload, str))
+                result = await scheduler.predict(entries, payload)
+                return JSONResponse(result)
+        except Failure as exc:
+            return JSONResponse({"detail": exc.code}, exc.status)
+        except TimeoutError:
+            return JSONResponse({"detail": "timeout"}, 504)
+        except Exception:
+            return JSONResponse({"detail": "inference_failed"}, 500)
+        finally:
+            active -= 1
+
+    return app
