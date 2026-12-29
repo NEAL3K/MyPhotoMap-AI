@@ -1,85 +1,61 @@
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from typing import Annotated, Any
+"""Immich pipeline adapted 2026-12-30 to resolve allowlisted complete tasks. See NOTICE.md."""
 
-from pydantic import ConfigDict, Field, with_config
+import json
+from dataclasses import dataclass
+from typing import Any
 
-from .models.base import InferenceEntry, InferenceModel
-from .models.clip.textual import BaseCLIPTextualEncoder, MClipTextualEncoder, OpenClipTextualEncoder
-from .models.clip.visual import OpenClipVisualEncoder
-from .models.constants import get_model_source
-from .models.facial_recognition.detection import FaceDetector
-from .models.facial_recognition.recognition import FaceRecognizer
-from .models.ocr.detection import TextDetector
-from .models.ocr.recognition import TextRecognizer
-from .schemas import (
-    FaceDetectionOptions,
-    FaceRecognitionOptions,
-    ModelSource,
-    Options,
-    TextDetectionOptions,
-    TextRecognitionOptions,
-    TextualOptions,
-    VisualOptions,
-)
+from pydantic import BaseModel, ConfigDict, Field
 
-STRICT = ConfigDict(extra="forbid")
+from .constants import ModelTask, Submodel
+from .contracts import Options
+from .errors import Failure
+from .schemas import SLOT_OPTIONS
 
 
-def textual(model_name: str) -> type[BaseCLIPTextualEncoder]:
-    return MClipTextualEncoder if get_model_source(model_name) == ModelSource.MCLIP else OpenClipTextualEncoder
+class Slot(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    model_name: str = Field(alias="modelName", min_length=1, max_length=256)
+    options: dict[str, Any] = Field(default_factory=dict)
 
 
-@with_config(STRICT)
 @dataclass(frozen=True)
-class Slot[O: Options]:
-    model_name: Annotated[str, Field(alias="modelName")]
-    options: Annotated[O, Field(default_factory=dict, validate_default=True)]  # left out, it takes their defaults
-
-    def entry(self, model: type[InferenceModel[O]]) -> InferenceEntry[O]:
-        return InferenceEntry(model, self.model_name, self.options)
+class Entry:
+    task: str
+    model_name: str
+    options: Options
 
 
-@with_config(STRICT)
-@dataclass(frozen=True)
-class Clip:
-    visual: Slot[VisualOptions] | None = None
-    textual: Slot[TextualOptions] | None = None
+def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    parsed = dict(items)
+    if len(parsed) != len(items):
+        raise ValueError
+    return parsed
 
 
-@with_config(STRICT)
-@dataclass(frozen=True)
-class FacialRecognition:
-    detection: Slot[FaceDetectionOptions] | None = None
-    recognition: Slot[FaceRecognitionOptions] | None = None
-
-
-@with_config(STRICT)
-@dataclass(frozen=True)
-class Ocr:
-    detection: Slot[TextDetectionOptions] | None = None
-    recognition: Slot[TextRecognitionOptions] | None = None
-
-
-@with_config(STRICT)
-@dataclass(frozen=True)
-class PipelineRequest:
-    clip: Clip = field(default_factory=Clip)
-    facial_recognition: Annotated[FacialRecognition, Field(alias="facial-recognition")] = field(
-        default_factory=FacialRecognition
-    )
-    ocr: Ocr = field(default_factory=Ocr)
-
-    def entries(self) -> Iterator[InferenceEntry[Any]]:
-        if (visual := self.clip.visual) is not None:
-            yield visual.entry(OpenClipVisualEncoder)
-        if (text := self.clip.textual) is not None:
-            yield text.entry(textual(text.model_name))
-        if (detection := self.facial_recognition.detection) is not None:
-            yield detection.entry(FaceDetector)
-        if (recognition := self.facial_recognition.recognition) is not None:
-            yield recognition.entry(FaceRecognizer)
-        if (boxes := self.ocr.detection) is not None:
-            yield boxes.entry(TextDetector)
-        if (reading := self.ocr.recognition) is not None:
-            yield reading.entry(TextRecognizer)
+def get_entries(entries: str, *, text: bool) -> list[Entry]:
+    try:
+        request = json.loads(entries, object_pairs_hook=unique)
+        if not isinstance(request, dict) or not request:
+            raise ValueError
+        result = []
+        for key, slots in request.items():
+            task = ModelTask(key)
+            if text and task != ModelTask.SEARCH:
+                raise ValueError
+            expected = SLOT_OPTIONS[task]
+            required = {Submodel.TEXTUAL if text else Submodel.VISUAL} if task == ModelTask.SEARCH else set(expected)
+            if not isinstance(slots, dict) or slots.keys() != required:
+                raise ValueError
+            names: set[str] = set()
+            options: Options = {}
+            for name, raw in slots.items():
+                slot = Slot.model_validate(raw)
+                names.add(slot.model_name)
+                validated = expected[Submodel(name)].model_validate(slot.options)
+                options[name] = validated.model_dump(by_alias=True, exclude_unset=True)
+            if len(names) != 1:
+                raise ValueError
+            result.append(Entry(key, names.pop(), options))
+        return result
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise Failure(422, "invalid_entries") from None
