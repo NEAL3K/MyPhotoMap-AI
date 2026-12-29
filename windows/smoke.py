@@ -47,6 +47,10 @@ def smoke(archive):
         setup = kit / "Setup.exe"
         tray = root / "current/MyPhotoMap AI.exe"
         check(setup, "install")
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", port))
+            occupied.listen()
+            check(tray, "--smoke", code=5)
         check(tray, "--smoke")
         token = (home / "token.dpapi").read_bytes()
         if len(token) <= 43:

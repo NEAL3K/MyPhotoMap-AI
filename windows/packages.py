@@ -29,6 +29,12 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def profile_name(device):
+    items = {k: v for k, v in LOCK.items() if v["group"] == device}
+    data = json.dumps(items, sort_keys=True).encode()
+    return f"{device}-{hashlib.sha256(data).hexdigest()[:16]}"
+
+
 def space(path, size):
     if shutil.disk_usage(path).free < size + 32 * 1024 * 1024:
         raise OSError(28, "Insufficient space")
@@ -45,7 +51,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def obtain(item, cache, offline=False):
+def obtain(item, cache, offline=False, progress=None):
     url = item["url"]
     if item not in (PYTHON, ROSLYN) and not url.startswith("https://files.pythonhosted.org/packages/"):
         raise ValueError("Unexpected wheel source")
@@ -63,6 +69,8 @@ def obtain(item, cache, offline=False):
                 if out.tell() + len(block) > item["size"]:
                     raise ValueError("Oversized download")
                 out.write(block)
+                if progress:
+                    progress(out.tell())
         checked(part, item).replace(path)
     return path
 
@@ -71,12 +79,12 @@ def include(name):
     # Allow runtime code/native libraries and notices. No arbitrary package data.
     path = Path(name)
     lower = name.lower()
-    if path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
+    if path.anchor or ".." in path.parts or "\\" in name or ":" in name:
         raise ValueError("Invalid wheel path")
     if path.suffix.lower() in {".py", ".pyd", ".dll"}:
         return not set(lower.split("/")) & {"test", "tests", "datasets"}
     if path.name.lower().startswith(("license", "licence", "copying", "thirdparty", "notice", "model_license")) or (
-        path.name.lower().endswith("_license")
+        path.stem.lower().endswith("_license")
     ):
         return path.suffix.lower() in {"", ".md", ".txt", ".apache", ".bsd", ".rst", ".eigen"}
     return ".dist-info/" in lower and path.name in {"METADATA", "WHEEL"}

@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -16,7 +18,8 @@ internal sealed class Tray : Form
     readonly ComboBox device = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox models = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Button toggle = new Button { Text = "启动" };
-    readonly Button import = new Button { Text = "导入模型…" };
+    readonly Button manage = new Button { Text = "管理模型 ▾" };
+    readonly ProgressBar progress = new ProgressBar { Visible = false, Dock = DockStyle.Bottom, Height = 4 };
     readonly Button setup = new Button { Text = "安装组件…" };
     readonly string[] devices = { "cpu", "directml", "cuda" };
     readonly List<Manifest> specs = new List<Manifest>();
@@ -24,9 +27,17 @@ internal sealed class Tray : Form
     readonly bool demo;
     readonly bool smoke;
     bool running, busy, quitting;
+    bool cancelling;
+    Manifest transferring;
     Process server;
     string Device { get { return devices[device.SelectedIndex]; } }
-    string Component { get { return Path.Combine(DesktopApp.Root, "components", Device); } }
+    string Component {
+        get {
+            string names = File.ReadAllText(Path.Combine(DesktopApp.Base, @"runtime\profiles.json"));
+            string name = new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(names)[Device];
+            return Path.Combine(DesktopApp.Root, "components", name);
+        }
+    }
 
     public class Manifest {
         public string task { get; set; }
@@ -34,21 +45,34 @@ internal sealed class Tray : Form
         public string source { get; set; }
         public string license { get; set; }
         public bool requiresAcceptance { get; set; }
+        public Asset[] files { get; set; }
+        public bool Downloadable { get { return files != null && files.Length > 0 && files.All(f => f.url != null); } }
         public override string ToString() { return modelName; }
+    }
+    public class Asset {
+        public string url { get; set; }
+        public long size { get; set; }
+    }
+    public class Progress {
+        public long downloadedBytes { get; set; }
+        public long bytes { get; set; }
     }
 
     void Add(Control control, int x, int y, int width, int height = 36)
     {
         control.SetBounds(x, y, width, height);
+        control.TabIndex = Controls.Count;
         if (control is Button) ((Button)control).UseVisualStyleBackColor = true;
         Controls.Add(control);
     }
 
     Tray(bool compact, bool preview, bool test, bool autoStart)
     {
+        SuspendLayout();
         demo = preview;
         smoke = test;
         Text = DesktopApp.Title + (demo ? "  ·  交互预览" : "");
+        AutoScaleDimensions = new SizeF(96, 96);
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Color.White;
@@ -56,6 +80,11 @@ internal sealed class Tray : Form
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
         ClientSize = new Size(416, compact ? 118 : 236);
+        Controls.Add(progress);
+        device.AccessibleName = "运行设备";
+        models.AccessibleName = "选择模型";
+        models.DropDownWidth = 365;
+        status.AutoEllipsis = true;
         if (smoke) { Opacity = 0; ShowInTaskbar = false; }
         status.Font = new Font(Font.FontFamily, 12, FontStyle.Bold);
         Add(status, 20, 14, 250);
@@ -66,7 +95,7 @@ internal sealed class Tray : Form
         Add(device, 20, 70, compact ? 146 : 250);
         Add(setup, compact ? 174 : 286, 66, 110);
         Add(models, 20, 126, 250);
-        Add(import, 286, 122, 110);
+        Add(manage, 286, 122, 110);
         var config = new Button { Text = "打开配置目录" };
         var exit = new Button { Text = "退出" };
         Add(config, 20, 182, 148);
@@ -76,11 +105,11 @@ internal sealed class Tray : Form
             Add(more, 292, 66, 104);
             more.Click += (s, e) => {
                 bool expand = ClientSize.Height < exit.Bottom;
-                ClientSize = new Size(ClientSize.Width, expand ? exit.Bottom + exit.Top - import.Bottom : more.Bottom + more.Top - toggle.Bottom);
+                ClientSize = new Size(ClientSize.Width, expand ? exit.Bottom + exit.Top - manage.Bottom : more.Bottom + more.Top - toggle.Bottom);
                 more.Text = expand ? "收起 ▴" : "更多 ▾";
             };
         }
-        if (demo) specs.Add(new Manifest { modelName = "PP-OCRv6 medium" });
+        if (demo) specs.Add(new Manifest { modelName = "PP-OCRv6 medium", files = new[] { new Asset { url = "" } } });
         else {
             string folder = Path.Combine(DesktopApp.Base, @"runtime\mpm_ai\adapters\manifests");
             if (Directory.Exists(folder) && Directory.Exists(Path.Combine(DesktopApp.Base, @"runtime\mpm_ai\model_store"))) {
@@ -94,7 +123,14 @@ internal sealed class Tray : Form
         device.SelectedIndexChanged += (s, e) => UpdateState();
         toggle.Click += async (s, e) => await Toggle();
         setup.Click += async (s, e) => await InstallComponent();
-        import.Click += async (s, e) => await ImportModel();
+        var actions = new ContextMenuStrip();
+        var download = actions.Items.Add("下载 / 继续", null, async (s, e) => await InstallModel(true));
+        actions.Items.Add("从文件夹导入…", null, async (s, e) => await InstallModel(false));
+        manage.Click += async (s, e) => {
+            if (transferring != null) { await Pause(); return; }
+            download.Enabled = specs[models.SelectedIndex].Downloadable;
+            actions.Show(manage, 0, manage.Height);
+        };
         config.Click += (s, e) => {
             if (demo) { DesktopApp.Alert("预览不会打开本机目录。"); return; }
             try {
@@ -112,7 +148,7 @@ internal sealed class Tray : Form
         FormClosing += (s, e) => {
             if (!demo && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (s, e) => { tray.Dispose(); timer.Dispose(); Stop(); };
+        FormClosed += (s, e) => { tray.Dispose(); actions.Dispose(); timer.Dispose(); Stop(); };
         timer.Tick += (s, e) => {
             if (!busy && running && server != null && server.HasExited) {
                 Stop();
@@ -129,6 +165,7 @@ internal sealed class Tray : Form
             }
         };
         UpdateState();
+        ResumeLayout();
     }
 
     void Restore() { Show(); WindowState = FormWindowState.Normal; Activate(); }
@@ -149,7 +186,8 @@ internal sealed class Tray : Form
         toggle.Text = running ? "停止" : "启动";
         toggle.Enabled = !busy && installed;
         device.Enabled = !running && !busy;
-        import.Enabled = models.Enabled = !running && !busy && specs.Count > 0;
+        manage.Enabled = models.Enabled = !busy && specs.Count > 0;
+        manage.Text = transferring == null ? "管理模型 ▾" : "暂停";
         setup.Text = installed ? "已安装" : "安装组件…";
         setup.Enabled = !running && !busy && !installed;
     }
@@ -188,6 +226,10 @@ internal sealed class Tray : Form
                 var url = Environment.GetEnvironmentVariable("PHOTOMAP_AI_URL") ?? "http://127.0.0.1:5321";
                 if (!Regex.IsMatch(url, @"\Ahttp://127\.0\.0\.1:[0-9]{1,5}/?\z") || new Uri(url).Port < 1)
                     throw new InvalidOperationException();
+                // Never count an existing listener's pong as a successful launch.
+                var port = new TcpListener(IPAddress.Loopback, new Uri(url).Port);
+                try { port.Start(); }
+                finally { port.Stop(); }
                 var info = Command("host", "serve");
                 info.RedirectStandardInput = true;
                 server = Process.Start(info);
@@ -221,21 +263,49 @@ internal sealed class Tray : Form
         running = false;
     }
 
-    async Task RunOperation(string text, string failure, List<string> args)
+    async Task RunOperation(string text, string failure, List<string> args, Manifest model = null)
     {
         busy = true;
+        transferring = model;
+        cancelling = false;
+        progress.Style = ProgressBarStyle.Marquee;
+        progress.Visible = true;
         UpdateState(text);
         int code;
         try {
             var info = Command(args.ToArray());
             info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
+            info.RedirectStandardOutput = true;
+            var parser = new JavaScriptSerializer();
             code = await Task.Run(() => {
-                using (var p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode; }
+                using (var p = Process.Start(info)) {
+                    string line;
+                    int last = -1;
+                    while ((line = p.StandardOutput.ReadLine()) != null) {
+                        if (!line.StartsWith("{\"downloadedBytes\"")) continue;
+                        var item = parser.Deserialize<Progress>(line);
+                        if (item.bytes <= 0) continue;
+                        int percent = Math.Min(100, (int)(100.0 * item.downloadedBytes / item.bytes));
+                        if (percent == last) continue;
+                        last = percent;
+                        Invoke(new Action(() => {
+                            progress.Style = ProgressBarStyle.Continuous;
+                            progress.Value = percent;
+                            status.Text = text + " " + percent + "%";
+                            manage.Enabled = model != null && !cancelling && percent < 100;
+                        }));
+                    }
+                    p.WaitForExit();
+                    return p.ExitCode;
+                }
             });
         } catch { code = 2; }
+        progress.Visible = false;
+        transferring = null;
         busy = false;
         UpdateState();
-        DesktopApp.Alert(code == 0 ? "已完成。" : code == 28 ? "可用空间不足。" : failure);
+        DesktopApp.Alert(code == 0 ? "已完成。" : code == 28 ? "可用空间不足。" :
+            cancelling ? "已中断。可重新选择同一模型继续。" : failure);
     }
 
     async Task InstallComponent()
@@ -258,20 +328,50 @@ internal sealed class Tray : Form
         await RunOperation("正在安装组件…", "安装失败。请检查网络或文件版本后重试。", args);
     }
 
-    async Task ImportModel()
+    List<string> ModelArgs(string action, Manifest model)
     {
-        if (demo) { DesktopApp.Alert("预览不会读取或导入文件。"); return; }
-        var model = specs[models.SelectedIndex];
-        var args = new List<string> { "mpm_ai.model_store", "--root", Path.Combine(DesktopApp.Home, "models"),
-            "import", model.task, model.modelName };
-        using (var picker = new FolderBrowserDialog()) {
-            if (picker.ShowDialog(this) != DialogResult.OK) return;
-            args.Add(picker.SelectedPath);
+        return new List<string> { "mpm_ai.model_store", "--root", Path.Combine(DesktopApp.Home, "models"),
+            action, model.task, model.modelName };
+    }
+
+    async Task Pause()
+    {
+        var model = transferring;
+        cancelling = true;
+        manage.Enabled = false;
+        var info = Command(ModelArgs("cancel", model).ToArray());
+        info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
+        try {
+            await Task.Run(() => {
+                using (var p = Process.Start(info)) { p.WaitForExit(); if (p.ExitCode != 0) throw new IOException(); }
+            });
+        } catch {
+            if (transferring == model) {
+                cancelling = false;
+                manage.Enabled = true;
+                DesktopApp.Alert("暂时无法暂停，请重试。");
+            }
         }
-        string prompt = model.requiresAcceptance ? "已获授权并同意上述条款，导入此模型？" : "导入此模型？";
-        if (!DesktopApp.Ask(model.modelName + "\r\n" + model.source + "\r\n" + model.license + "\r\n\r\n" + prompt)) return;
+    }
+
+    async Task InstallModel(bool download)
+    {
+        if (demo) { DesktopApp.Alert("预览不会下载或读取文件。"); return; }
+        var model = specs[models.SelectedIndex];
+        var args = ModelArgs(download ? "download" : "import", model);
+        if (!download) {
+            using (var picker = new FolderBrowserDialog()) {
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                args.Add(picker.SelectedPath);
+            }
+        }
+        string prompt = (model.requiresAcceptance ? "已获授权并同意上述条款，" : "确定")
+            + (download ? "下载" : "导入") + "此模型？";
+        string size = String.Format("  ·  {0:N1} MB", model.files.Sum(f => f.size) / 1000000.0);
+        if (!DesktopApp.Ask(model.modelName + size + "\r\n" + model.source + "\r\n" + model.license + "\r\n\r\n" + prompt)) return;
         if (model.requiresAcceptance) args.Add("--accept-license");
-        await RunOperation("正在校验模型…", "请检查所选文件夹的版本、完整性与可用空间。", args);
+        await RunOperation(download ? "正在下载…" : "正在导入…",
+            download ? "请检查网络和可用空间，重新选择下载可继续。" : "请检查文件夹的版本、完整性与可用空间。", args, model);
     }
 
     [STAThread]

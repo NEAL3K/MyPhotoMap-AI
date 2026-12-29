@@ -10,7 +10,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from packages import HERE, LOCK, obtain, plain, seal, unpack
+from packages import HERE, LOCK, obtain, plain, profile_name, seal, unpack
 
 COMPONENTS = HERE.parent.parent / "components"
 
@@ -21,6 +21,7 @@ def wheels(device):
 
 def configure(device, profile):
     if device != "cpu":
+        sys.path[:] = [p for p in sys.path if Path(p) != HERE / "cpu"]
         sys.path.insert(0, str(profile))
     if device == "cuda":
         dirs = sorted({str(p.parent) for p in (profile / "nvidia").rglob("*.dll")})
@@ -28,12 +29,12 @@ def configure(device, profile):
             raise RuntimeError("Missing libraries")
         # ORT loads providers dynamically in the spawned workers. They inherit this path.
         os.environ["PATH"] = os.pathsep.join([*dirs, os.environ["PATH"]])
-        for folder in dirs:
-            os.add_dll_directory(folder)
+        # Let OrtRuntime preload its own DLLs only when creating a session.
+        # Loading the CUDA provider directly skips ORT initialization.
         cuda = ctypes.WinDLL("nvcuda.dll", winmode=0x800)
-        if cuda.cuInit(0) != 0:
+        version = ctypes.c_int()
+        if cuda.cuDriverGetVersion(ctypes.byref(version)) != 0 or version.value < 13000:
             raise RuntimeError("Driver unavailable")
-        ctypes.WinDLL(str(profile / "onnxruntime/capi/onnxruntime_providers_cuda.dll"))
     elif device == "directml":
         d3d = ctypes.WinDLL("d3d12.dll", winmode=0x800)
         # Feature level 11_0, ID3D12Device. A null output only checks support.
@@ -54,16 +55,24 @@ def component(device, accepted, source=None):
     if not accepted or device not in ("cuda", "directml"):
         raise ValueError("Explicit license confirmation required")
     COMPONENTS.mkdir(exist_ok=True)
-    dest = plain(COMPONENTS) / device
+    dest = plain(COMPONENTS) / profile_name(device)
     if dest.exists():
         raise FileExistsError("Component already installed")
     with tempfile.TemporaryDirectory(dir=COMPONENTS) as tmp:
         stage = Path(tmp) / "profile"
         stage.mkdir()
         items = wheels(device)
+        total = sum(item["size"] for item in items.values())
+        done = 0
+
+        def report(count):
+            print(json.dumps({"downloadedBytes": done + count, "bytes": total}), flush=True)
+
         for item in items.values():
-            wheel = obtain(item, source or Path(tmp), offline=source is not None)
+            wheel = obtain(item, source or Path(tmp), offline=source is not None, progress=report)
             unpack(wheel, stage)
+            done += item["size"]
+            report(0)
             if source is None:
                 wheel.unlink()
         (stage / "sources.json").write_text(json.dumps(items, sort_keys=True), "utf-8")
@@ -75,6 +84,24 @@ def supervise():
     # A closed pipe also stops the service if the UI goes away unexpectedly.
     sys.stdin.buffer.read(1)
     _thread.interrupt_main()
+
+
+def contain_workers():
+    """Tie even a stuck inference child to this service's lifetime on Windows x64."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION on this ABI has two LARGE_INTEGERs
+    # followed by DWORD LimitFlags and 124 bytes of unused fields/padding.
+    limits = (ctypes.c_uint32 * 36)()
+    limits[4] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.AssignProcessToJobObject(handle, ctypes.c_void_p(-1)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # Intentionally keep the sole non-inheritable handle open until process exit.
 
 
 def run():
@@ -91,7 +118,7 @@ def run():
         raise ValueError("Invalid device")
     profile = HERE / "cpu"
     if device != "cpu":
-        profile = plain(plain(COMPONENTS) / device)
+        profile = plain(plain(COMPONENTS) / profile_name(device))
         if json.loads((profile / "sources.json").read_bytes()) != wheels(device):
             raise ValueError("Component version mismatch")
     configure(device, profile)
@@ -102,6 +129,7 @@ def run():
     if args.action == "probe":
         create_app(Settings.from_env())
         return
+    contain_workers()
     threading.Thread(target=supervise, daemon=True).start()
     main()
 

@@ -3,6 +3,7 @@
 import argparse
 import msvcrt
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -104,7 +105,7 @@ def maintain(root, action, payload=PAYLOAD):
         components = root / "components"
         if components.exists():
             for p in plain(components).iterdir():
-                if p.name in {"cuda", "directml"}:
+                if re.fullmatch(r"(cuda|directml)-[a-f0-9]{16}", p.name):
                     verify(p)
                     managed.append(p)
         for p in managed:

@@ -17,7 +17,8 @@ is not a public source offer. See LICENSE, NOTICE.md, licenses/ and PROTOCOL-v1.
 * [ONNX Runtime](https://github.com/microsoft/onnxruntime) CPU 1.32.0 lives in runtime/cpu.
   Preserve LICENSE and ThirdPartyNotices.txt per variant. The two optional providers
   are acquired locally only after explicit permission. Each is installed under
-  components/<device>, with its own sources.json and notices. Never publish those folders.
+  components/<device>-<lock digest>, with its own sources.json and notices. Prior
+  versions remain usable across rollback. Never publish those folders.
 * [DirectML EP](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)
   1.24.4 contains a separate DirectML.dll. See the [build reference](https://github.com/microsoft/onnxruntime/blob/v1.24.4/cmake/external/dml.cmake)
   and [Microsoft terms](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License).

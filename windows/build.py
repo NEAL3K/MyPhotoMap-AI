@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from packages import HERE, LOCK, PYTHON, ROSLYN, digest, obtain, seal, unpack
+from packages import HERE, LOCK, PYTHON, ROSLYN, digest, obtain, profile_name, seal, unpack
 
 REPO = HERE.parent
 REQ = REPO / "requirements"
@@ -168,6 +168,8 @@ def build(cache, offline, out):
         (runtime / "python313._pth").write_text("python313.zip\n.\nlib\ncpu\n", "ascii")
         install_wheels(tmp, runtime, fetch)
         service_files(runtime)
+        profiles = {key: profile_name(key) for key in ("cuda", "directml")}
+        (runtime / "profiles.json").write_text(json.dumps(profiles), "ascii")
         (payload / "revision.txt").write_text(commit + "\n", "ascii")
         seal(payload)
         target = out / f"MyPhotoMap-AI-{commit[:10]}-windows-x64.zip"

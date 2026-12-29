@@ -22,7 +22,9 @@ internal sealed class Setup : Form
 
     Setup()
     {
+        SuspendLayout();
         Text = DesktopApp.Title;
+        AutoScaleDimensions = new SizeF(96, 96);
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -66,6 +68,7 @@ internal sealed class Setup : Form
             row.Controls.Add(button);
         }
         FormClosing += (s, e) => e.Cancel = busy;
+        ResumeLayout();
     }
 
     [STAThread]
