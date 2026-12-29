@@ -5,15 +5,45 @@ and installation scripts), required notices and installation information before 
 distribution. Review network source availability under AGPL §13. The private repository
 is not a public source offer. See LICENSE, NOTICE.md, licenses/ and PROTOCOL-v1.md.
 
+## Installed materials
+
+Paths below are relative to `files/runtime/`. Join `third-party.json` and
+`sources.json` by package name to trace each selected archive to its URL, size
+and SHA-256. Within each entry, resolve notice, metadata and native binary paths
+under `directory`. The project links come from wheel metadata. Use
+`../contents.json` for installed file hashes, relative to `files/`. It covers
+the payload, excludes the outer Setup.exe and provides no publisher signature.
+
 * [CPython 3.13.17 Windows embedded x64](https://www.python.org/downloads/release/python-31317/)
-  is isolated by python313._pth. Keep LICENSE.txt including Microsoft terms. Check
-  [Visual C++ deployment rights](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)
-  separately. Do not copy system DLLs. The probe requires an available x64 VC++ runtime.
+  uses a modified python313._pth to add the local module and CPU directories.
+  Keep LICENSE.txt including the Windows binary terms. Additional upstream notices
+  are copied unchanged as `licenses/cpython-3.13.17.rst` from
+  [Doc/license.rst](https://github.com/python/cpython/blob/64e080d38154391ff2d2caa1161c298bb7cd8f30/Doc/license.rst)
+  and `licenses/xz-5.2.5.COPYING` from
+  [XZ Utils](https://github.com/python/cpython-source-deps/blob/c6bc0c612605622aaef101a33a751f9de2ecc193/COPYING).
+  See [CPython's build inputs](https://github.com/python/cpython/blob/64e080d38154391ff2d2caa1161c298bb7cd8f30/PCbuild/get_externals.bat).
+  The notices also cover components outside this subset.
+* CPython supplies vcruntime140.dll and vcruntime140_1.dll. NumPy and, when
+  present, ml_dtypes and ONNX each supply a renamed msvcp140 DLL. Check the
+  [Microsoft terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)
+  for each exact file, including upstream provenance, redistribution authority
+  and downstream terms. Do not copy system DLLs. The probe requires an available x64 VC++ runtime.
 * The build-only [Roslyn compiler](https://www.nuget.org/packages/Microsoft.Net.Compilers.Toolset/4.14.0)
   targets Windows .NET Framework 4.8. packages.py pins the compiler and CPython archives.
-  sources.json identifies selected base wheels and wheels.lock.json pins the approved
-  catalog with origin, size and SHA-256. Retain wheel metadata and notices alongside
-  libraries. Runtime subset excludes examples, models, test data and developer tools.
+  `../build-source/windows/build.py` records compiler arguments. Setup.exe and
+  MyPhotoMap AI.exe use the adjacent Setup.cs and Tray.cs respectively, both with
+  Windows.cs. The kit retains service code, packaging helpers and build inputs for
+  review. Before delivery verify the full source tree at `../revision.txt`, changes,
+  interface definitions, build and installation steps, source access and signing.
+* When selected, OpenCV headless retains cv2/LICENSE.txt and cv2/LICENSE-3RD-PARTY.txt.
+  This still-image kit omits the [optional video plugin](https://github.com/opencv/opencv/blob/4.13.0/3rdparty/ffmpeg/readme.txt)
+  opencv_videoio_ffmpeg*.dll. For older kits containing it or any future inclusion,
+  check [the exact plugin build](https://github.com/opencv/opencv_3rdparty/tree/d82ad9a54a7b42a1648a9cae8fed5c2f20ea396c/ffmpeg),
+  matching sources, LGPL notices, replacement and installer hash checks before delivery.
+  Audit transitive native code and source obligations separately for all selected wheels.
+
+## Inference providers
+
 * [ONNX Runtime](https://github.com/microsoft/onnxruntime) CPU 1.32.0 lives in runtime/cpu.
   Preserve LICENSE and ThirdPartyNotices.txt per variant. The two optional providers
   are acquired locally only after explicit permission. Each is installed under

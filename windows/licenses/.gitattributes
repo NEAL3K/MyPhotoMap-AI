@@ -1,0 +1,3 @@
+*.rst -text
+# Preserve the final blank line in the upstream file.
+xz-5.2.5.COPYING -text whitespace=-blank-at-eof

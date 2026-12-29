@@ -1,12 +1,28 @@
 """Offline acceptance test for the actual x64 kit. All paths are temporary."""
 
 import argparse
+import json
 import os
 import socket
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+
+
+def check_materials(runtime):
+    materials = json.loads((runtime / "third-party.json").read_bytes())
+    if materials.keys() != json.loads((runtime / "sources.json").read_bytes()).keys():
+        raise ValueError("Incomplete third-party inventory")
+    indexed = set()
+    for item in materials.values():
+        root = runtime / item["directory"]
+        if not item["notices"] or not all((root / p).stat().st_size for p in item["notices"]):
+            raise ValueError("Missing notices")
+        indexed.update(root / p for p in item["native"])
+    actual = {p for p in runtime.rglob("*") if p.suffix.lower() in {".exe", ".dll", ".pyd"}}
+    if actual != indexed or any(p.match("opencv_videoio_ffmpeg*.dll") for p in actual):
+        raise ValueError("Unexpected native libraries")
 
 
 def smoke(archive):
@@ -25,6 +41,7 @@ def smoke(archive):
                 if name.lower().endswith((".onnx", ".pb", ".safetensors", ".onnx_data", ".pt", ".xml", ".bin")):
                     raise ValueError(name)
             z.extractall(base)
+        check_materials(kit / "files/runtime")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]

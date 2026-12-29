@@ -52,6 +52,7 @@ class WindowsTests(unittest.TestCase):
                 "onnxruntime/datasets/test.onnx",
                 "onnx/backend/test/test.pb",
                 "cv2/data/haarcascade.xml",
+                "cv2/opencv_videoio_ffmpeg4130_64.dll",
                 "blob.npz",
                 "model.safetensors",
                 "something.weights",
@@ -74,6 +75,37 @@ class WindowsTests(unittest.TestCase):
         for path in ("../file.dll", "C:/x.py", "a\\x.dll", "/x.dll"):
             with self.assertRaises(ValueError):
                 packages.include(path)
+
+    def test_notice_inventory_is_per_wheel(self):
+        dest = self.base / "lib"
+        dist = "sample-1.dist-info"
+        wheel = self.base / "sample.whl"
+        with zipfile.ZipFile(wheel, "w") as z:
+            z.writestr(f"{dist}/METADATA", b"License-File: LICENSE\nLicense-File: nested/COPYING\n")
+            z.writestr(f"{dist}/LICENSE", b"legacy location")
+            z.writestr(f"{dist}/licenses/nested/COPYING", b"nested license")
+            z.writestr("sample.libs/msvcp140-example.dll", b"fixture")
+            z.writestr("sample/extension.pyd", b"fixture")
+        dest.mkdir()
+        entries = packages.unpack(wheel, dest)
+        report = build.wheel_materials("sample", dest, entries)
+        self.assertEqual(report["native"], ["sample.libs/msvcp140-example.dll", "sample/extension.pyd"])
+        self.assertEqual(report["notices"], [f"{dist}/LICENSE", f"{dist}/licenses/nested/COPYING"])
+        entries.remove(f"{dist}/licenses/nested/COPYING")
+        with self.assertRaisesRegex(ValueError, "nested/COPYING"):
+            build.wheel_materials("sample", dest, entries)
+
+    def test_ort_requires_both_notices_even_without_license_headers(self):
+        dest = self.base / "cpu"
+        entries = ["onnxruntime-1.dist-info/METADATA", "onnxruntime/LICENSE"]
+        for name in entries:
+            (dest / name).parent.mkdir(parents=True)
+            (dest / name).write_bytes(b"fixture")
+        with self.assertRaisesRegex(ValueError, "ONNX Runtime notices"):
+            build.wheel_materials("onnxruntime", dest, entries)
+        entries.append("onnxruntime/ThirdPartyNotices.txt")
+        (dest / entries[-1]).write_bytes(b"fixture")
+        self.assertEqual(build.wheel_materials("onnxruntime", dest, entries)["notices"], entries[1:])
 
     @patch("maintenance.probe")
     def test_low_space_probe_and_activation_failure(self, probe):

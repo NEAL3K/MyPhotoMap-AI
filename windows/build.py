@@ -9,9 +9,10 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from email.parser import BytesHeaderParser
 from pathlib import Path
 
-from packages import HERE, LOCK, PYTHON, ROSLYN, digest, obtain, profile_name, seal, unpack
+from packages import HERE, LOCK, PYTHON, ROSLYN, digest, is_notice, obtain, profile_name, seal, unpack
 
 REPO = HERE.parent
 REQ = REPO / "requirements"
@@ -49,6 +50,31 @@ def requirements():
     return sorted(f"{name}=={LOCK[name]['version']}" for name in selected)
 
 
+def wheel_materials(name, dest, entries):
+    # Only index files actually extracted from this wheel. A notice from another
+    # package sharing lib/ must not satisfy this package's License-File declaration.
+    (metadata,) = [p for p in entries if p.endswith(".dist-info/METADATA")]
+    headers = BytesHeaderParser().parsebytes((dest / metadata).read_bytes())
+    info = metadata.rsplit("/", 1)[0]
+    native = sorted(p for p in entries if p.lower().endswith((".dll", ".pyd")))
+    notices = sorted(p for p in entries if is_notice(Path(p)))
+    if not notices or any(not (dest / p).stat().st_size for p in notices):
+        raise ValueError(f"Missing or empty notices for {name}")
+    for declared in headers.get_all("License-File", []):
+        if not {f"{info}/licenses/{declared}", f"{info}/{declared}"}.intersection(notices):
+            raise ValueError(f"Missing {name} license file: {declared}")
+    if name == "onnxruntime" and not {"onnxruntime/LICENSE", "onnxruntime/ThirdPartyNotices.txt"}.issubset(notices):
+        raise ValueError("Missing ONNX Runtime notices")
+    return {
+        "directory": dest.name,
+        "metadata": metadata,
+        "projects": headers.get_all("Project-URL", []),
+        "homepage": headers.get("Home-page"),
+        "notices": notices,
+        "native": native,
+    }
+
+
 def install_wheels(tmp, runtime, fetch):
     targets = requirements()
     # Pip sees only reviewed wheels in a new directory, with no index or source builds.
@@ -80,14 +106,31 @@ def install_wheels(tmp, runtime, fetch):
         check=True,
     )
     sources = {"python": PYTHON}
+    materials = {
+        "python": {
+            "directory": ".",
+            "homepage": "https://www.python.org/downloads/release/python-31317/",
+            "notices": ["LICENSE.txt", "licenses/cpython-3.13.17.rst", "licenses/xz-5.2.5.COPYING"],
+            "native": sorted(p.name for p in runtime.iterdir() if p.suffix.lower() in {".exe", ".dll", ".pyd"}),
+        }
+    }
+    for notice in materials["python"]["notices"]:
+        if notice.startswith("licenses/"):
+            (runtime / notice).parent.mkdir(exist_ok=True)
+            shutil.copyfile(HERE / notice, runtime / notice)
+        if not (runtime / notice).stat().st_size:
+            raise ValueError("Empty CPython notice: " + notice)
     for entry in json.loads(report.read_bytes())["install"]:
         name = entry["metadata"]["name"].lower().replace("_", "-")
         item = LOCK[name]
         if item["group"] != "base" or entry["download_info"]["archive_info"]["hashes"]["sha256"] != item["sha256"]:
             raise ValueError("Resolver returned an unapproved dependency")
         sources[name] = item
-        unpack(wheelhouse / item["url"].rsplit("/", 1)[1], runtime / ("cpu" if name == "onnxruntime" else "lib"))
+        dest = runtime / ("cpu" if name == "onnxruntime" else "lib")
+        entries = unpack(wheelhouse / item["url"].rsplit("/", 1)[1], dest)
+        materials[name] = wheel_materials(name, dest, entries)
     (runtime / "sources.json").write_text(json.dumps(sources, sort_keys=True, indent=2), "utf-8")
+    (runtime / "third-party.json").write_text(json.dumps(materials, sort_keys=True, indent=2), "utf-8")
 
 
 def service_files(runtime):
@@ -108,6 +151,16 @@ def service_files(runtime):
         shutil.copyfile(REPO / path, target)
     for name in ("packages.py", "host.py", "maintenance.py", "wheels.lock.json", "COMPONENTS.md"):
         shutil.copyfile(HERE / name, runtime / name)
+    # Keep the C# sources and build inputs outside the interpreter's search path.
+    source = runtime.parent / "build-source"
+    (source / "windows").mkdir(parents=True)
+    (source / "requirements").mkdir()
+    for name in ("Setup.cs", "Tray.cs", "Windows.cs", "build.py"):
+        shutil.copyfile(HERE / name, source / "windows" / name)
+    tracked_pins = subprocess.check_output(["git", "ls-files", "-z", "requirements/*.txt"], cwd=REPO).decode()
+    for pin in tracked_pins.split("\0"):
+        if pin and Path(pin).parent == Path("requirements") and Path(pin).stem != "test":
+            shutil.copyfile(REPO / pin, source / pin)
 
 
 def compile_ui(tmp, kit, compiler):

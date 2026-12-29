@@ -17,8 +17,14 @@ copyright and authorship remain with the respective authors and contributors.
   allowlisted local adapters, managed processes, authentication and resource
   limits. Removed unused exporters, provider targets and model dependencies.
 
-No pretrained weights or runtime binaries are included. A distribution must
-retain these notices and licenses and make the complete corresponding source for
-that exact build available under the AGPL, including to remote network users
-where applicable. Model terms and redistributable runtime components require
-separate review before packaging.
+The source tree contains no pretrained weights or runtime binaries. The private
+Windows x64 kit includes embedded CPython, ONNX Runtime CPU, selected dependency
+files and compiled setup and tray programs. It excludes model weights and the
+optional DirectML and CUDA runtime packages. Third-party files carry their own
+terms. In the kit, see LICENSE.txt, COMPONENTS.md, sources.json and third-party.json
+alongside this notice for the runtime licenses, origins and review status.
+
+Before external delivery, retain the notices and licenses and provide the complete
+corresponding source for the exact build under the AGPL, including to remote
+network users where applicable. The private kit and its source excerpts do not
+establish redistribution rights or constitute a complete source offer.

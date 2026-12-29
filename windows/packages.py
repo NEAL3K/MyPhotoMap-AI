@@ -75,19 +75,26 @@ def obtain(item, cache, offline=False, progress=None):
     return path
 
 
+def is_notice(path):
+    if path.name.lower().startswith(("license", "licence", "copying", "thirdparty", "notice", "model_license")) or (
+        path.stem.lower().endswith("_license")
+    ):
+        return path.suffix.lower() in {"", ".md", ".txt", ".apache", ".bsd", ".rst", ".eigen"}
+    return False
+
+
 def include(name):
     # Allow runtime code/native libraries and notices. No arbitrary package data.
     path = Path(name)
     lower = name.lower()
     if path.anchor or ".." in path.parts or "\\" in name or ":" in name:
         raise ValueError("Invalid wheel path")
+    # The still-image service does not use OpenCV's optional FFmpeg video plugin.
+    if path.match("opencv_videoio_ffmpeg*.dll"):
+        return False
     if path.suffix.lower() in {".py", ".pyd", ".dll"}:
         return not set(lower.split("/")) & {"test", "tests", "datasets"}
-    if path.name.lower().startswith(("license", "licence", "copying", "thirdparty", "notice", "model_license")) or (
-        path.stem.lower().endswith("_license")
-    ):
-        return path.suffix.lower() in {"", ".md", ".txt", ".apache", ".bsd", ".rst", ".eigen"}
-    return ".dist-info/" in lower and path.name in {"METADATA", "WHEEL"}
+    return is_notice(path) or (".dist-info/" in lower and path.name in {"METADATA", "WHEEL"})
 
 
 def unpack(wheel, dest):
@@ -99,6 +106,7 @@ def unpack(wheel, dest):
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as source, path.open("xb") as out:
                 shutil.copyfileobj(source, out)
+        return [entry.filename for entry in entries]
 
 
 def plain(path):
