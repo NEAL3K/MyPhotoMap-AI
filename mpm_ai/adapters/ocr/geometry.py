@@ -25,7 +25,9 @@ def _confidence(prob: MatLike, quad: MatLike) -> float:
     left, top = max(x, 0), max(y, 0)
     region = prob[top : y + h, left : x + w]
     mask = np.zeros(region.shape, np.uint8)
-    cv.fillPoly(mask, [(quad - [left, top]).astype(np.int32)], 1)
+    # minAreaRect can return 19.999998 for a pixel at 20. Avoid including
+    # an extra column of background when computing a small box's score.
+    cv.fillPoly(mask, [np.rint(quad - [left, top]).astype(np.int32)], 1)
     return cv.mean(region, mask)[0]
 
 
