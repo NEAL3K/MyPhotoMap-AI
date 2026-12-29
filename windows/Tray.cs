@@ -24,6 +24,7 @@ internal sealed class Tray : Form
     readonly string[] devices = { "cpu", "directml", "cuda" };
     readonly List<Manifest> specs = new List<Manifest>();
     readonly Timer timer = new Timer { Interval = 1200 };
+    readonly ToolTip hint = new ToolTip();
     readonly bool demo;
     readonly bool smoke;
     bool running, busy, quitting;
@@ -45,9 +46,25 @@ internal sealed class Tray : Form
         public string source { get; set; }
         public string license { get; set; }
         public bool requiresAcceptance { get; set; }
+        public string status { get; set; }
         public Asset[] files { get; set; }
         public bool Downloadable { get { return files != null && files.Length > 0 && files.All(f => f.url != null); } }
-        public override string ToString() { return modelName; }
+        public string Summary {
+            get {
+                string state = status == "ready" ? "已就绪" : status == "paused" ? "已暂停" :
+                    status == "downloading" ? "下载中" : status == "failed" ? "校验或下载失败" :
+                    status == "missing" ? "未下载" : "状态未知";
+                return String.Format("{0} · {1:N1} MB", state, files.Sum(f => f.size) / 1000000.0);
+            }
+        }
+        public override string ToString() {
+            string use = task == "clip" ? "搜图" : task == "ocr" ? "文字" : "人物";
+            string label = task == "ocr" ? modelName.Replace('_', ' ') : modelName;
+            return use + " · " + label;
+        }
+    }
+    public class Catalog {
+        public Manifest[] models { get; set; }
     }
     public class Asset {
         public string url { get; set; }
@@ -109,7 +126,12 @@ internal sealed class Tray : Form
                 more.Text = expand ? "收起 ▴" : "更多 ▾";
             };
         }
-        if (demo) specs.Add(new Manifest { modelName = "PP-OCRv6 medium", files = new[] { new Asset { url = "" } } });
+        if (demo) {
+            specs.Add(new Manifest { task = "ocr", modelName = "PP-OCRv6_medium", status = "missing",
+                files = new[] { new Asset { url = "", size = 139324814 } } });
+            specs.Add(new Manifest { task = "facial-recognition", modelName = "buffalo_l", status = "missing",
+                files = new[] { new Asset { size = 191307687 } } });
+        }
         else {
             string folder = Path.Combine(DesktopApp.Base, @"runtime\mpm_ai\adapters\manifests");
             if (Directory.Exists(folder) && Directory.Exists(Path.Combine(DesktopApp.Base, @"runtime\mpm_ai\model_store"))) {
@@ -119,16 +141,26 @@ internal sealed class Tray : Form
         }
         foreach (var spec in specs) models.Items.Add(spec);
         if (specs.Count == 0) models.Items.Add("未安装模型插件");
-        models.SelectedIndex = 0;
+        models.SelectedIndex = Math.Max(0, specs.FindIndex(m => m.Downloadable));
+        models.SelectedIndexChanged += (s, e) => ShowModelState();
         device.SelectedIndexChanged += (s, e) => UpdateState();
         toggle.Click += async (s, e) => await Toggle();
         setup.Click += async (s, e) => await InstallComponent();
         var actions = new ContextMenuStrip();
+        var summary = actions.Items.Add("");
+        summary.Enabled = false;
         var download = actions.Items.Add("下载 / 继续", null, async (s, e) => await InstallModel(true));
         actions.Items.Add("从文件夹导入…", null, async (s, e) => await InstallModel(false));
         manage.Click += async (s, e) => {
             if (transferring != null) { await Pause(); return; }
-            download.Enabled = specs[models.SelectedIndex].Downloadable;
+            manage.Enabled = false;
+            await RefreshModels();
+            if (IsDisposed || busy) return;
+            manage.Enabled = true;
+            var model = specs[models.SelectedIndex];
+            summary.Text = model.Summary;
+            download.Available = model.Downloadable;
+            download.Enabled = model.status != "ready" && model.status != "downloading";
             actions.Show(manage, 0, manage.Height);
         };
         config.Click += (s, e) => {
@@ -148,7 +180,7 @@ internal sealed class Tray : Form
         FormClosing += (s, e) => {
             if (!demo && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (s, e) => { tray.Dispose(); actions.Dispose(); timer.Dispose(); Stop(); };
+        FormClosed += (s, e) => { hint.Dispose(); tray.Dispose(); actions.Dispose(); timer.Dispose(); Stop(); };
         timer.Tick += (s, e) => {
             if (!busy && running && server != null && server.HasExited) {
                 Stop();
@@ -157,7 +189,9 @@ internal sealed class Tray : Form
         };
         timer.Start();
         Shown += async (s, e) => {
-            if (autoStart || smoke) await Toggle();
+            await RefreshModels();
+            if (IsDisposed) return;
+            if ((autoStart || smoke) && !running) await Toggle();
             if (smoke) {
                 Environment.ExitCode = running ? 0 : 5;
                 if (running) await Toggle();
@@ -187,9 +221,46 @@ internal sealed class Tray : Form
         toggle.Enabled = !busy && installed;
         device.Enabled = !running && !busy;
         manage.Enabled = models.Enabled = !busy && specs.Count > 0;
-        manage.Text = transferring == null ? "管理模型 ▾" : "暂停";
-        setup.Text = installed ? "已安装" : "安装组件…";
+        hint.SetToolTip(status, running ? "在 MyPhotoMap 的齿轮菜单中打开识别设置。" : message);
+        ShowModelState();
+        setup.Text = installed ? (Device == "cpu" ? "内置组件" : "组件已安装") : "安装组件…";
         setup.Enabled = !running && !busy && !installed;
+    }
+
+    void ShowModelState()
+    {
+        if (specs.Count == 0) return;
+        var model = specs[models.SelectedIndex];
+        manage.Text = transferring != null ? "暂停" :
+            model.status == "ready" ? "已就绪 ▾" :
+            model.status == "downloading" ? "下载中 ▾" :
+            model.status == "paused" ? "继续 ▾" :
+            model.Downloadable ? "下载 / 导入 ▾" : "自备导入 ▾";
+        hint.SetToolTip(models, model.Summary);
+    }
+
+    async Task RefreshModels()
+    {
+        if (demo || specs.Count == 0) return;
+        // A local read via the store avoids exposing a bearer token in this UI.
+        var info = Command("mpm_ai.model_store", "--root", Path.Combine(DesktopApp.Home, "models"), "list");
+        info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
+        info.RedirectStandardOutput = true;
+        try {
+            var states = await Task.Run(() => {
+                using (var p = Process.Start(info)) {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit();
+                    return new JavaScriptSerializer().Deserialize<Catalog>(output).models;
+                }
+            });
+            if (IsDisposed) return;
+            foreach (var model in specs)
+                model.status = states.First(x => x.task == model.task && x.modelName == model.modelName).status;
+        } catch {
+            foreach (var model in specs) model.status = null;
+        }
+        if (!IsDisposed) ShowModelState();
     }
 
     ProcessStartInfo Command(params string[] args)
@@ -243,9 +314,12 @@ internal sealed class Tray : Form
                 }
                 if (!running) throw new InvalidOperationException();
             }
+        } catch (SocketException) {
+            Stop();
+            message = "端口被占用，请退出其他实例";
         } catch {
             Stop();
-            message = "启动失败，请检查端口或驱动";
+            message = Device == "cpu" ? "启动失败，请检查配置或重装" : "请检查驱动或改用 CPU";
         }
         busy = false;
         UpdateState(message);
@@ -302,6 +376,7 @@ internal sealed class Tray : Form
         } catch { code = 2; }
         progress.Visible = false;
         transferring = null;
+        if (model != null) await RefreshModels();
         busy = false;
         UpdateState();
         DesktopApp.Alert(code == 0 ? "已完成。" : code == 28 ? "可用空间不足。" :
