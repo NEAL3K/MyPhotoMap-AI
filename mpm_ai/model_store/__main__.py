@@ -48,10 +48,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         item = store.find(args.task, args.modelName)
         if args.command in ("download", "import"):
+            last = 0
+
+            def progress(done: int, total: int) -> None:
+                nonlocal last
+                # A pipe to the installer should not receive a line per TLS record.
+                if done == total or done - last >= 1024 * 1024:
+                    _emit({"downloadedBytes": done, "bytes": total})
+                    last = done
+
             item.install(
                 source=getattr(args, "source", None),
                 accepted=args.accept_license,
-                progress=lambda done, total: _emit({"downloadedBytes": done, "bytes": total}),
+                progress=progress,
             )
         elif args.command == "verify":
             try:

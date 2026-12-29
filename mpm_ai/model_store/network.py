@@ -3,6 +3,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.client import HTTPException, HTTPResponse, HTTPSConnection
+from socket import gaierror
+from ssl import SSLError
 from urllib.parse import urljoin, urlsplit
 
 from .manifest import File, StoreError, host
@@ -48,6 +50,8 @@ def download(file: File, redirects: frozenset[str], offset: int) -> Iterator[tup
                     expected = f"bytes {offset}-{file.size - 1}/{file.size}"
                     if not offset or response.getheader("Content-Range") != expected:
                         raise StoreError("invalid_range")
+                elif response.status == 416:
+                    raise StoreError("invalid_range")
                 else:
                     raise StoreError("download_failed")
                 length = response.getheader("Content-Length")
@@ -57,7 +61,7 @@ def download(file: File, redirects: frozenset[str], offset: int) -> Iterator[tup
                     raise StoreError("download_failed")
                 yield response, offset
                 return
-        except HTTPException:
+        except (HTTPException, gaierror, SSLError, TimeoutError, ConnectionError):
             raise StoreError("download_failed") from None
         finally:
             conn.close()

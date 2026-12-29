@@ -8,9 +8,11 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 from unittest.mock import Mock
 
@@ -157,8 +159,14 @@ def test_import_restart_verify_and_clean(cache: Store, item: Installation, sourc
 
 def test_failed_upgrade_preserves_old_version(item: Installation, source: Path, tmp_path: Path) -> None:
     item.install(source=source, accepted=True)
+    original = (item.resolve() / FILE["path"]).stat().st_ino
+    item.install(source=source, accepted=True)
+    assert (item.resolve() / FILE["path"]).stat().st_ino == original
     other = Installation(tmp_path / "models", parse(json.dumps({**DATA, "revision": "r2"})))
     (source / FILE["path"]).write_bytes(b"BAD")
+    with pytest.raises(StoreError, match="checksum_mismatch"):
+        item.install(source=source, accepted=True)
+    assert (item.resolve() / FILE["path"]).stat().st_ino == original
     with pytest.raises(StoreError, match="checksum_mismatch"):
         other.install(source=source, accepted=True)
     assert other.status()["error"] == "checksum_mismatch"
@@ -329,9 +337,11 @@ def test_authenticated_management(
     cache: Store, item: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     release = Event()
+    reading = Event()
 
     class Slow(Response):
         def read(self, size: int | None = -1) -> bytes:
+            reading.set()
             assert release.wait(5)
             return super().read(size)
 
@@ -347,13 +357,17 @@ def test_authenticated_management(
         assert client.get(endpoint).json() == {"models": [item.status()]}
         assert client.post(download, json=IDENTITY).status_code == 409
         assert client.post(download, json={**IDENTITY, "revision": "r0"}).status_code == 422
-        assert client.post(download, json={**IDENTITY, "url": "https://example.org"}).status_code == 422
+        rejected = client.post(download, json={**IDENTITY, "url": "https://example.org"})
+        assert rejected.status_code == 422 and rejected.json() == {"detail": "invalid_input"}
+        assert client.post(download, json={"modelName": "X" * 16384}).status_code == 413
+        assert client.post(download, content=b"{}").status_code == 415
         assert client.post(download, json={**IDENTITY, "accepted": "true"}).status_code == 422
         payload = {**IDENTITY, "accepted": True}
         try:
             response = client.post(download, json=payload)
             assert response.status_code == 202
             assert response.json()["status"] == "downloading"
+            assert reading.wait(2)
             assert client.post(download, json=payload).status_code == 429
             assert client.post(endpoint + "/cancel", json=IDENTITY).status_code == 202
         finally:
@@ -369,3 +383,84 @@ def test_authenticated_management(
                 break
             time.sleep(0.01)
         assert client.get(endpoint).json()["models"][0]["ready"]
+
+
+def test_cancel_restart_with_local_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use a real socket and HTTP parser. Only the test transport maps HTTPS to loopback."""
+    requests: list[tuple[str, str | None]] = []
+    sidecar = {
+        **FILE,
+        "path": "config",
+        "size": 2,
+        "sha256": hashlib.sha256(b"xy").hexdigest(),
+        "url": "https://example.org/config",
+    }
+    pinned = parse(json.dumps({**DATA, "files": [FILE, sidecar]}))
+    item = Installation(tmp_path, pinned)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            span = self.headers.get("Range")
+            requests.append((self.path, span))
+            payload = b"xy" if self.path == "/config" else b"abc"
+            if span:
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 2-2/3")
+                payload = payload[2:]
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    def progress(done: int, total: int) -> None:
+        assert total == 5 and not item.ready()
+        if done == 4:
+            assert item.status()["downloadedBytes"] == 4
+            item.cancel()
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+
+        def connect(host: str, timeout: int) -> HTTPConnection:
+            assert host == "example.org"
+            return HTTPConnection("127.0.0.1", server.server_port, timeout=timeout)
+
+        monkeypatch.setattr(network, "HTTPSConnection", connect)
+        monkeypatch.setattr("mpm_ai.model_store.store.CHUNK", 2)
+        thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(StoreError, match="cancelled"):
+                item.install(accepted=True, progress=progress)
+            restart = Installation(tmp_path, pinned)
+            assert restart.status()["status"] == "paused"
+            assert restart.status()["downloadedBytes"] == 4
+            restart.install(accepted=True)
+            assert requests == [("/config", None), ("/models/r1/file", None), ("/models/r1/file", "bytes=2-")]
+            assert (restart.resolve() / "config").read_bytes() == b"xy"
+            assert (restart.resolve() / FILE["path"]).read_bytes() == b"abc"
+        finally:
+            server.shutdown()
+            thread.join(2)
+
+
+def test_redirect_limit_and_wrong_length(item: Installation, monkeypatch: pytest.MonkeyPatch) -> None:
+    connection = respond(monkeypatch, *(Response(b"", 302, Location="/loop") for _ in range(6)))
+    with pytest.raises(StoreError, match="unsafe_redirect"):
+        item.install(accepted=True)
+    assert connection.call_count == 6
+    respond(monkeypatch, Response(b"abc", 200, **{"Content-Length": "100"}))
+    with pytest.raises(StoreError, match="size_mismatch"):
+        item.install(accepted=True)
+    assert item.status()["downloadedBytes"] == 0
+
+
+def test_cleanup_leaves_unowned_paths(item: Installation, source: Path) -> None:
+    item.install(source=source, accepted=True)
+    stray = item.stage / "files" / "private"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"not model data")
+    with pytest.raises(OSError):
+        item.clean()
+    assert stray.read_bytes() == b"not model data"
+    assert item.ready()

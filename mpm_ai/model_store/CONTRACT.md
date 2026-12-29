@@ -41,3 +41,61 @@ per service release. The following example uses test data only.
 - Inference only needs `create_store(root).ready(spec)` and `resolve(spec)`.
   The returned verified directory belongs to the store. Adapters must use a
   separate location for any derived files.
+
+## Management API
+
+The service mounts `management.router(store)` behind its loopback and bearer
+checks. GET `/v1/models` returns `{"models":[...]}`. Items contain task,
+modelName, revision, source, license, requiresAcceptance, downloadable, bytes
+(total), downloadedBytes, status, error and ready. This readiness reports local
+files only. Use capabilities for device support. A receipt and file metadata
+support cheap checks. Resolution hashes the complete set on each load.
+
+POST `/v1/models/download` or `/v1/models/cancel` with application/json, up to
+16 KiB. Use the exact identity returned by the list.
+
+```json
+{"task":"ocr","modelName":"fixture","revision":"r1","accepted":false}
+```
+
+The optional boolean accepted defaults to false. Only send true after explicit
+confirmation for this revision. Both operations return 202 and the current item.
+GET reports missing, downloading, paused, failed or ready. Poll until the
+transfer stops. Cancellation is cooperative between reads, including during
+verification. A blocking network read has a 20-second socket timeout.
+Retry download to resume paused or failed transfers. A server ignoring Range
+causes a full replacement of that partial file. A rejected or inconsistent
+range fails the attempt and allows a fresh GET on retry.
+
+Errors use `{"detail":"code"}`. Unknown identities return 422 unknown_model,
+missing confirmation or import-only models return 409 license_required or
+offline_only, and concurrent writers return 429 busy. Transfer failures set
+error on the item, e.g. disk_full, download_failed, unsafe_redirect,
+invalid_range, size_mismatch, checksum_mismatch, unsafe_path or io_error.
+No local path, signed redirect or upstream response body is returned.
+
+## Installer process
+
+```text
+python -m mpm_ai.model_store [--root MODELS] list
+python -m mpm_ai.model_store [--root MODELS] status|verify|cancel TASK NAME
+python -m mpm_ai.model_store [--root MODELS] download TASK NAME [--accept-license]
+python -m mpm_ai.model_store [--root MODELS] import TASK NAME SOURCE_DIRECTORY [--accept-license]
+python -m mpm_ai.model_store [--root MODELS] clean TASK NAME [--remove]
+```
+
+Default MODELS is `PHOTOMAP_AI_HOME/models` or
+`%LOCALAPPDATA%/MyPhotoMap-AI/models`. Use a private, current-user directory.
+Never run this tool elevated against a cache writable by other users. Imports
+require regular files and directories without junctions, symlinks or hard links.
+The CLI uses the installed catalog only. Pass --accept-license only on explicit
+confirmation. stdout is JSON Lines. Download/import can emit progress objects
+with downloadedBytes and bytes, followed by one item on success. List returns
+the GET response. Other commands return the item or a detail error. Exit codes
+are 0 for success, 1 for operation errors, 2 for argument errors and 130 for
+keyboard interruption.
+
+Clean removes incomplete data for the selected revision. --remove also removes
+its installed files, so stop inference before explicit removal. Neither operation
+removes other revisions or arbitrary unlisted files. An upgrade uses a separate
+directory, leaving the old service's verified files available on rollback.

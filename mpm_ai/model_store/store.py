@@ -220,13 +220,15 @@ class Installation:
         progress: Progress | None,
     ) -> None:
         _space(path.parent, file.size - offset)
+        read = stream.read1 if isinstance(stream, HTTPResponse) else stream.read
         with path.open("ab" if offset else "wb") as output:
             while offset < file.size:
                 self._check_cancel()
-                block = stream.read(min(CHUNK, file.size - offset))
+                block = read(min(CHUNK, file.size - offset))
                 if not block:
                     raise StoreError("size_mismatch")
                 output.write(block)
+                output.flush()  # status can be read by another process mid-transfer
                 offset += len(block)
                 if progress:
                     progress(done + offset, self.manifest.size)
@@ -234,7 +236,6 @@ class Installation:
                 # An overlong response is invalid even if its prefix was correct.
                 output.truncate(0)
                 raise StoreError("size_mismatch")
-            output.flush()
             os.fsync(output.fileno())
 
     def _transfer(self, file: File, source: Path | None, done: int, progress: Progress | None) -> None:
@@ -264,11 +265,15 @@ class Installation:
                 start,
             ):
                 self._copy(response, path, file, start, done, progress)
-        except (TimeoutError, ConnectionError):
-            raise StoreError("download_failed") from None
+        except StoreError as exc:
+            if str(exc) == "invalid_range" and offset:
+                # A retry must be able to use a fresh GET on a non-resumable host.
+                remove(path)
+            raise
 
     def _install(self, source: Path | None, progress: Progress | None) -> None:
-        if self._installed(verify=True):
+        installed = self._installed(verify=True)
+        if installed and source is None:
             return
         m = self.manifest
         directory(self.stage, create=True)
@@ -279,10 +284,15 @@ class Installation:
             self._transfer(file, source, done, progress)
             done += file.size
         stamp = self._stamp(self.stage, verify=True, installing=True)
-        write_marker(self.stage / "receipt", stamp)
         self._check_cancel()
-        # A valid installation was returned above. Other versions have distinct
-        # directories. Publish the whole verified set with one same-volume rename.
+        if installed:
+            # Explicit imports must still validate the supplied bytes. An identical
+            # copy must not replace files possibly held by a running adapter.
+            self._clear(self.stage)
+            return
+        write_marker(self.stage / "receipt", stamp)
+        # Other versions have distinct directories. Publish the whole verified
+        # set with one same-volume rename.
         self._clear(self.live)
         self.stage.rename(self.live)
         self._corrupt_receipt = None

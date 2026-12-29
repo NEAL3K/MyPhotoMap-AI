@@ -29,7 +29,7 @@ def _text(value: Any) -> str:
 def _host(value: str) -> str:
     # DNS names only. No wildcard, userinfo, IP literals, custom ports or local names.
     labels = value.split(".")
-    _require(len(labels) >= 2 and labels[-1].isascii() and labels[-1].isalpha())
+    _require(len(value) <= 253 and len(labels) >= 2 and labels[-1].isascii() and labels[-1].isalpha())
     for label in labels:
         _require(bool(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)))
     _require(labels[-1].lower() not in {"localhost", "local", "internal"})
