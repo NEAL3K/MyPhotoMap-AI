@@ -151,6 +151,10 @@ def service_files(runtime):
         shutil.copyfile(REPO / path, target)
     for name in ("packages.py", "host.py", "maintenance.py", "wheels.lock.json", "COMPONENTS.md"):
         shutil.copyfile(HERE / name, runtime / name)
+    # The kit places COMPONENTS.md beside the protocol and notices.
+    guide = (REPO / "docs/windows.md").read_bytes()
+    (runtime / "docs").mkdir()
+    (runtime / "docs/windows.md").write_bytes(guide.replace(b"](../windows/COMPONENTS.md)", b"](../COMPONENTS.md)"))
     # Keep the C# sources and build inputs outside the interpreter's search path.
     source = runtime.parent / "build-source"
     (source / "windows").mkdir(parents=True)
