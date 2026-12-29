@@ -1,0 +1,340 @@
+"""Versioned, resumable model installations shared by CLI, HTTP and inference."""
+
+import errno
+import hashlib
+import os
+import shutil
+from collections.abc import Callable
+from contextlib import suppress
+from http.client import HTTPResponse
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from mpm_ai.contracts import ModelSpec
+
+from . import network
+from .filesystem import (
+    check,
+    directory,
+    exclusive,
+    locked,
+    read_marker,
+    remove,
+    write_marker,
+)
+from .manifest import File, Manifest, StoreError
+
+Progress = Callable[[int, int], None]
+CHUNK = 1024 * 1024
+# Never reflect arbitrary bytes from a writable cache through the API.
+ERRORS = {
+    "disk_full",
+    "download_failed",
+    "invalid_range",
+    "size_mismatch",
+    "checksum_mismatch",
+    "unsafe_path",
+    "unsafe_redirect",
+    "io_error",
+    "source_missing",
+}
+
+
+def io_code(exc: OSError) -> str:
+    return "disk_full" if exc.errno == errno.ENOSPC or getattr(exc, "winerror", 0) == 112 else "io_error"
+
+
+def _space(path: Path, needed: int) -> None:
+    if shutil.disk_usage(path).free < needed:
+        raise StoreError("disk_full")
+
+
+class Installation:
+    def __init__(self, root: Path, manifest: Manifest):
+        self.manifest = manifest
+        self.base = root / manifest.key
+        self.live = self.base / "installed"
+        self.stage = self.base / "partial"
+        self.lock = self.base / "lock"
+        self.running = self.base / "running"
+        self.error = self.base / "error"
+        self._corrupt_receipt: str | None = None
+
+    def _check_cancel(self) -> None:
+        if not check(self.running):
+            raise StoreError("cancelled")
+
+    def _stamp(self, container: Path, *, verify: bool, installing: bool = False) -> str:
+        """Inventory exact names and record a cheap change detector, never a trust anchor."""
+        folder = container / "files"
+        if not directory(folder):
+            raise StoreError("model_missing")
+        entries: dict[Path, set[str]] = {}
+        digest = hashlib.sha256()
+        for file in self.manifest.files:
+            path = folder / file.path
+            if not directory(path.parent):
+                raise StoreError("model_missing")
+            child = path
+            while child != folder:
+                entries.setdefault(child.parent, set()).add(child.name)
+                child = child.parent
+            info = check(path)
+            if not info or info.st_size != file.size:
+                raise StoreError("size_mismatch")
+            if verify:
+                sha = hashlib.sha256()
+                with path.open("rb") as handle:
+                    while block := handle.read(CHUNK):
+                        if installing:
+                            self._check_cancel()
+                        sha.update(block)
+                if sha.hexdigest() != file.sha256:
+                    if container == self.stage:
+                        remove(path)
+                    raise StoreError("checksum_mismatch")
+            digest.update(f"{file.path}:{info.st_size}:{info.st_mtime_ns}:{info.st_ino}\n".encode())
+        for parent, names in entries.items():
+            if {p.name for p in parent.iterdir()} != names:
+                raise StoreError("unsafe_path")
+        return digest.hexdigest()
+
+    def _installed(self, *, verify: bool = False) -> bool:
+        if not directory(self.live):
+            return False
+        receipt = read_marker(self.live / "receipt")
+        if not receipt or not verify and receipt == self._corrupt_receipt:
+            return False
+        try:
+            matches = receipt == self._stamp(self.live, verify=verify)
+        except StoreError as exc:
+            if str(exc) == "checksum_mismatch":
+                self._corrupt_receipt = receipt
+            elif str(exc) not in {"model_missing", "size_mismatch"}:
+                raise
+            return False
+        if verify and matches:
+            self._corrupt_receipt = None
+        return matches
+
+    def ready(self) -> bool:
+        try:
+            return self._installed()
+        except (OSError, StoreError):
+            return False
+
+    def resolve(self) -> Path:
+        try:
+            if self._installed(verify=True):
+                return self.live / "files"
+        except (OSError, StoreError):
+            pass
+        raise FileNotFoundError("model_missing")
+
+    def _partial_bytes(self) -> int:
+        total = 0
+        for file in self.manifest.files:
+            path = self.stage / "files" / file.path
+            if directory(path.parent) and (info := check(path)):
+                total += min(info.st_size, file.size)
+        return total
+
+    def status(self) -> dict[str, Any]:
+        m = self.manifest
+        size, state, error = 0, "missing", None
+        try:
+            if self._installed():
+                size, state = m.size, "ready"
+            elif directory(self.base):
+                size = self._partial_bytes()
+                if locked(self.lock):
+                    state = "downloading"
+                elif (code := read_marker(self.error)) in ERRORS:
+                    state, error = "failed", code
+                elif directory(self.live):
+                    state, error = "failed", "checksum_mismatch"
+                elif directory(self.stage):
+                    state = "paused"
+        except StoreError as exc:
+            state, error = "failed", str(exc)
+        except OSError as exc:
+            state, error = "failed", io_code(exc)
+        return {
+            "task": m.task,
+            "modelName": m.model_name,
+            "revision": m.revision,
+            "source": m.source,
+            "license": m.license,
+            "requiresAcceptance": m.requires_acceptance,
+            "downloadable": m.downloadable,
+            "bytes": m.size,
+            "downloadedBytes": size,
+            "ready": state == "ready",
+            "status": state,
+            "error": error,
+        }
+
+    def cancel(self) -> None:
+        if directory(self.base) and locked(self.lock):
+            remove(self.running)
+
+    def _clear(self, container: Path) -> None:
+        if not directory(container):
+            return
+        folder = container / "files"
+        parents = {folder}
+        paths = [folder / file.path for file in self.manifest.files]
+        # Validate before deleting. Only remove declared files and empty parents.
+        for path in paths:
+            if directory(path.parent):
+                check(path)
+                parent = path.parent
+                while parent != folder:
+                    parents.add(parent)
+                    parent = parent.parent
+        remove(container / "receipt")
+        for path in paths:
+            if directory(path.parent):
+                remove(path)
+        for parent in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+            if directory(parent):
+                parent.rmdir()
+        container.rmdir()
+
+    def clean(self, *, remove_installed: bool = False) -> None:
+        if directory(self.base):
+            with exclusive(self.lock):
+                self._clear(self.stage)
+                if remove_installed:
+                    self._clear(self.live)
+                remove(self.error)
+                remove(self.running)
+
+    def _copy(
+        self,
+        stream: BinaryIO | HTTPResponse,
+        path: Path,
+        file: File,
+        offset: int,
+        done: int,
+        progress: Progress | None,
+    ) -> None:
+        _space(path.parent, file.size - offset)
+        with path.open("ab" if offset else "wb") as output:
+            while offset < file.size:
+                self._check_cancel()
+                block = stream.read(min(CHUNK, file.size - offset))
+                if not block:
+                    raise StoreError("size_mismatch")
+                output.write(block)
+                offset += len(block)
+                if progress:
+                    progress(done + offset, self.manifest.size)
+            if stream.read(1):
+                # An overlong response is invalid even if its prefix was correct.
+                output.truncate(0)
+                raise StoreError("size_mismatch")
+            output.flush()
+            os.fsync(output.fileno())
+
+    def _transfer(self, file: File, source: Path | None, done: int, progress: Progress | None) -> None:
+        path = self.stage / "files" / file.path
+        directory(path.parent, create=True)
+        info = check(path)
+        if source is not None:
+            src = source / file.path
+            if not directory(src.parent) or not (src_info := check(src)):
+                raise StoreError("source_missing")
+            if src_info.st_size != file.size:
+                raise StoreError("size_mismatch")
+            if info and path.samefile(src):
+                raise StoreError("unsafe_path")
+            with src.open("rb") as stream:
+                self._copy(stream, path, file, 0, done, progress)
+            return
+        offset = info.st_size if info else 0
+        if offset == file.size:
+            return  # verified with the rest of the staged tree before publication
+        if offset > file.size:
+            remove(path)
+            offset = 0
+        try:
+            with network.download(file, self.manifest.redirect_hosts, offset) as (
+                response,
+                start,
+            ):
+                self._copy(response, path, file, start, done, progress)
+        except (TimeoutError, ConnectionError):
+            raise StoreError("download_failed") from None
+
+    def _install(self, source: Path | None, progress: Progress | None) -> None:
+        if self._installed(verify=True):
+            return
+        m = self.manifest
+        directory(self.stage, create=True)
+        _space(self.base, m.size - self._partial_bytes() if source is None else m.size)
+        done = 0
+        for file in m.files:
+            self._check_cancel()
+            self._transfer(file, source, done, progress)
+            done += file.size
+        stamp = self._stamp(self.stage, verify=True, installing=True)
+        write_marker(self.stage / "receipt", stamp)
+        self._check_cancel()
+        # A valid installation was returned above. Other versions have distinct
+        # directories. Publish the whole verified set with one same-volume rename.
+        self._clear(self.live)
+        self.stage.rename(self.live)
+        self._corrupt_receipt = None
+
+    def install(
+        self,
+        *,
+        accepted: bool = False,
+        source: Path | None = None,
+        progress: Progress | None = None,
+        started: Callable[[], None] | None = None,
+    ) -> None:
+        if self.manifest.requires_acceptance and accepted is not True:
+            raise StoreError("license_required")
+        if source is None and not self.manifest.downloadable:
+            raise StoreError("offline_only")
+        directory(self.base, create=True)
+        with exclusive(self.lock):
+            remove(self.error)
+            write_marker(self.running, "")
+            try:
+                if started:
+                    started()
+                self._install(source, progress)
+            except (OSError, StoreError) as exc:
+                code = str(exc) if isinstance(exc, StoreError) else io_code(exc)
+                if code in ERRORS:
+                    with suppress(OSError, StoreError):
+                        write_marker(self.error, code)
+                raise StoreError(code) from None
+            finally:
+                remove(self.running)
+
+
+class Store:
+    def __init__(self, root: Path, manifests: tuple[Manifest, ...]):
+        self.models = {(m.task, m.model_name): Installation(root, m) for m in manifests}
+
+    def find(self, task: str, name: str, revision: str | None = None) -> Installation:
+        item = self.models.get((task, name))
+        if item is None or revision is not None and revision != item.manifest.revision:
+            raise StoreError("unknown_model")
+        return item
+
+    def ready(self, spec: ModelSpec) -> bool:
+        try:
+            return self.find(spec.task, spec.model_name, spec.revision).ready()
+        except StoreError:
+            return False
+
+    def resolve(self, spec: ModelSpec) -> Path:
+        try:
+            return self.find(spec.task, spec.model_name, spec.revision).resolve()
+        except StoreError:
+            raise FileNotFoundError("model_missing") from None

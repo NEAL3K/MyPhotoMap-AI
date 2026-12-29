@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +21,8 @@ def _require(ok: bool) -> None:
 
 
 def _text(value: Any) -> str:
-    _require(isinstance(value, str) and bool(value.strip()) and value.isprintable())
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise StoreError("invalid_manifest")
     return value
 
 
@@ -31,9 +31,7 @@ def _host(value: str) -> str:
     labels = value.split(".")
     _require(len(labels) >= 2 and labels[-1].isascii() and labels[-1].isalpha())
     for label in labels:
-        _require(
-            bool(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label))
-        )
+        _require(bool(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)))
     _require(labels[-1].lower() not in {"localhost", "local", "internal"})
     return value.lower()
 
@@ -101,9 +99,7 @@ def parse(raw: str) -> Manifest:
             for part in parts:
                 _require(bool(re.fullmatch(r"[\w.-]+", part, re.ASCII)))
                 _require(not part.endswith("."))
-                _require(
-                    not re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", part)
-                )
+                _require(not re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", part))
             name = file.path.lower()
             _require(name not in names and name not in parents)
             names.add(name)
@@ -119,9 +115,7 @@ def parse(raw: str) -> Manifest:
 
         # The immutable cache identity includes license and file pins. Changing CDN
         # routing or JSON formatting should not invalidate an existing installation.
-        identity = {
-            k: v for k, v in data.items() if k not in ("redirectHosts", "files")
-        }
+        identity = {k: v for k, v in data.items() if k not in ("redirectHosts", "files")}
         identity["files"] = sorted((f.path, f.size, f.sha256) for f in files)
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         return Manifest(
@@ -131,7 +125,7 @@ def parse(raw: str) -> Manifest:
             data["source"],
             _text(data["license"]),
             data["requiresAcceptance"],
-            tuple(files),
+            tuple(sorted(files, key=lambda f: f.path)),
             frozenset(_host(_text(h)) for h in redirects),
             key,
         )
@@ -140,8 +134,6 @@ def parse(raw: str) -> Manifest:
 
 
 def catalog() -> tuple[Manifest, ...]:
-    entries = tuple(
-        parse(path.read_text("utf-8")) for path in sorted(CATALOG.glob("*.json"))
-    )
+    entries = tuple(parse(path.read_text("utf-8")) for path in sorted(CATALOG.glob("*.json")))
     _require(len({(m.task, m.model_name) for m in entries}) == len(entries))
     return entries
