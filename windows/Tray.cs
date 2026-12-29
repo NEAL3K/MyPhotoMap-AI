@@ -48,6 +48,62 @@ internal sealed class Tray : Form
         public bool requiresAcceptance { get; set; }
         public string status { get; set; }
         public Asset[] files { get; set; }
+        // Optional CLI display data. An unfamiliar shape must not break status updates.
+        public object sources { get; set; }
+        internal void UpdateFrom(Manifest state)
+        {
+            status = state == null ? null : state.status;
+            sources = state == null ? null : state.sources;
+        }
+
+        string SourceText()
+        {
+            // Never display a local path, download URL, credentials or query parameters.
+            const string home = @"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*";
+            string fallback = Regex.IsMatch(source ?? "", @"\A" + home + @"/?\z")
+                && !source.Contains("/resolve/") ? source : "";
+            var entries = sources as System.Collections.IList;
+            if (entries == null || entries.Count < 2) return fallback;
+
+            // Only show a complete list of repository homes pinned by this installed manifest.
+            var homes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var file in files) {
+                var match = Regex.Match(file.url ?? "", @"\A(" + home + @")/resolve/[0-9a-f]{40}/");
+                if (!match.Success) return fallback;
+                homes.Add(match.Groups[1].Value);
+            }
+            if (homes.Count != entries.Count) return fallback;
+            var lines = new List<string>();
+            var stages = new HashSet<string>();
+            foreach (var entry in entries) {
+                var item = entry as IDictionary<string, object>;
+                object role, url;
+                if (item == null || !item.TryGetValue("role", out role) || !item.TryGetValue("source", out url)
+                    || !homes.Remove(url as string)) return fallback;
+                var stage = role as string;
+                if (stage != "model" && !stages.Add(stage)) return fallback;
+                string label;
+                switch (stage) {
+                    case "detection": label = "检测"; break;
+                    case "recognition": label = "识别"; break;
+                    case "orientation": label = "方向分类"; break;
+                    case "model": label = "模型"; break;
+                    default: return fallback;
+                }
+                lines.Add(label + "  " + url);
+            }
+            return String.Join("\r\n", lines);
+        }
+
+        internal string Confirmation(bool download)
+        {
+            string prompt = (requiresAcceptance ? "已获授权并同意上述条款，" : "确定")
+                + (download ? "下载" : "导入") + "此模型？";
+            string size = String.Format("  ·  {0:N1} MB", files.Sum(f => f.size) / 1000000.0);
+            string text = SourceText();
+            return modelName + size + "\r\n" + (text.Length > 0 ? text + "\r\n" : "") + license + "\r\n\r\n" + prompt;
+        }
+
         public bool Downloadable { get { return files != null && files.Length > 0 && files.All(f => f.url != null); } }
         public string Summary {
             get {
@@ -251,14 +307,15 @@ internal sealed class Tray : Form
                 using (var p = Process.Start(info)) {
                     string output = p.StandardOutput.ReadToEnd();
                     p.WaitForExit();
+                    if (p.ExitCode != 0) throw new InvalidOperationException();
                     return new JavaScriptSerializer().Deserialize<Catalog>(output).models;
                 }
             });
             if (IsDisposed) return;
             foreach (var model in specs)
-                model.status = states.First(x => x.task == model.task && x.modelName == model.modelName).status;
+                model.UpdateFrom(states.FirstOrDefault(x => x.task == model.task && x.modelName == model.modelName));
         } catch {
-            foreach (var model in specs) model.status = null;
+            foreach (var model in specs) model.UpdateFrom(null);
         }
         if (!IsDisposed) ShowModelState();
     }
@@ -440,10 +497,7 @@ internal sealed class Tray : Form
                 args.Add(picker.SelectedPath);
             }
         }
-        string prompt = (model.requiresAcceptance ? "已获授权并同意上述条款，" : "确定")
-            + (download ? "下载" : "导入") + "此模型？";
-        string size = String.Format("  ·  {0:N1} MB", model.files.Sum(f => f.size) / 1000000.0);
-        if (!DesktopApp.Ask(model.modelName + size + "\r\n" + model.source + "\r\n" + model.license + "\r\n\r\n" + prompt)) return;
+        if (!DesktopApp.Ask(model.Confirmation(download))) return;
         if (model.requiresAcceptance) args.Add("--accept-license");
         await RunOperation(download ? "正在下载…" : "正在导入…",
             download ? "请检查网络和可用空间，重新选择下载可继续。" : "请检查文件夹的版本、完整性与可用空间。", args, model);
