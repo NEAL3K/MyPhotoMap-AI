@@ -48,11 +48,15 @@ auth failure or infer support for Gemma or OCR v6 from ping.
 
 ## Python integration contract
 
-Python 3.13, run `python -m mpm_ai`. Service reads PHOTOMAP_AI_TOKEN (required, 32+
-URL-safe ASCII characters), PHOTOMAP_AI_URL (default http://127.0.0.1:5321),
+Python 3.13, run `python -m mpm_ai`. Service reads PHOTOMAP_AI_TOKEN (32–256
+ASCII letters, digits, _ or -), PHOTOMAP_AI_URL (default http://127.0.0.1:5321),
 PHOTOMAP_AI_HOME (default %LOCALAPPDATA%/MyPhotoMap-AI), PHOTOMAP_AI_DEVICE
 (cpu default, directml, cuda), PHOTOMAP_AI_IDLE_SECONDS (default 60).
-Keep tokens outside arguments. Tray/installer owns generation and secure storage.
+Keep tokens outside arguments. If the variable is absent on Windows, the service creates
+PHOTOMAP_AI_HOME/token.dpapi on first use. Read it from the backend only via current-user
+CryptUnprotectData (no entropy, raw blob, 43 ASCII plaintext characters, no newline).
+Explicit environment tokens take precedence and are never written to disk.
+PHOTOMAP_AI_TIMEOUT_SECONDS defaults to 120.
 Dependency profiles under requirements/{cpu,directml,cuda}.txt, install one per environment.
 Append separate requirements files for adapter-specific dependencies.
 
@@ -70,3 +74,6 @@ Append separate requirements files for adapter-specific dependencies.
   during inference. Agree on filenames and revision per spec with the adapter owners.
 - Core exposes `mpm_ai.main.create_app(settings, *, adapters=None, store=None)` and
   `mpm_ai.config.Settings.from_env()`. Tests may inject adapters and a store.
+- Optional `mpm_ai.model_store.management.router(store)` returns a FastAPI APIRouter.
+  Core adds the authenticated /v1/models prefix. Capabilities recheck local readiness
+  on every request. Manifest files belong in mpm_ai/adapters/manifests/*.json.
