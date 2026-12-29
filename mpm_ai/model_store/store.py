@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import os
+import re
 import shutil
 from collections.abc import Callable
 from contextlib import suppress
@@ -47,6 +48,30 @@ def io_code(exc: OSError) -> str:
 def _space(path: Path, needed: int) -> None:
     if shutil.disk_usage(path).free < needed:
         raise StoreError("disk_full")
+
+
+def _display_sources(manifest: Manifest) -> list[dict[str, str]]:
+    """Expose only known repository homes, never a partial list or a download URL."""
+    if manifest.task != "ocr" or not re.fullmatch(r"PP-OCRv[0-9]+_[a-z]+", manifest.model_name):
+        return []
+    variant = manifest.model_name.split("_")[1]
+    sources: dict[str, str] = {}
+    for file in manifest.files:
+        repo, _, asset = (file.url or "").partition("/resolve/")
+        if not re.fullmatch(r"[0-9a-f]{40}/.+", asset):
+            return []
+        if file.path == "line_cls.onnx" and repo == "https://huggingface.co/SWHL/RapidOCR":
+            sources["orientation"] = repo
+        elif match := re.fullmatch(rf"{variant}_(det|rec)\.(onnx|yml)", file.path):
+            stage = match[1]
+            if repo != f"https://huggingface.co/PaddlePaddle/{manifest.model_name}_{stage}_onnx":
+                return []
+            sources["detection" if stage == "det" else "recognition"] = repo
+        else:
+            return []
+    # Both PaddlePaddle stages and the separately published orientation classifier.
+    roles = ("detection", "recognition", "orientation")
+    return [{"role": role, "source": sources[role]} for role in roles] if len(sources) == len(roles) else []
 
 
 class Installation:
@@ -159,7 +184,7 @@ class Installation:
             state, error = "failed", str(exc)
         except OSError as exc:
             state, error = "failed", io_code(exc)
-        return {
+        result: dict[str, Any] = {
             "task": m.task,
             "modelName": m.model_name,
             "revision": m.revision,
@@ -173,6 +198,9 @@ class Installation:
             "status": state,
             "error": error,
         }
+        if sources := _display_sources(m):
+            result["sources"] = sources
+        return result
 
     def cancel(self) -> None:
         if directory(self.base) and locked(self.lock):

@@ -70,6 +70,68 @@ def source(tmp_path: Path) -> Path:
     return folder
 
 
+def _ocr_catalog_entry(name: str) -> dict[str, Any]:
+    variant = name.split("_")[1]
+    paddle = f"https://huggingface.co/PaddlePaddle/{name}"
+    pin = "/resolve/" + "a" * 40 + "/"
+    files = [
+        {
+            **FILE,
+            "path": f"{variant}_{stage}.{ext}",
+            "url": f"{paddle}_{stage}_onnx{pin}inference.{ext}",
+        }
+        for stage in ("det", "rec")
+        for ext in ("onnx", "yml")
+    ]
+    files.append({**FILE, "path": "line_cls.onnx", "url": f"https://huggingface.co/SWHL/RapidOCR{pin}v1/cls.onnx"})
+    return {**DATA, "modelName": name, "source": f"{paddle}_rec_onnx", "files": files}
+
+
+@pytest.mark.parametrize("name", ["PP-OCRv5_server", "PP-OCRv6_medium", "PP-OCRv6_small"])
+def test_ocr_display_sources(name: str, cache: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = _ocr_catalog_entry(name)
+    (manifest.CATALOG / "item.json").write_text(json.dumps(entry), "utf-8")
+    store = create_store(tmp_path / "models")
+    item = store.find("ocr", name)
+    status = item.status()
+    assert status["sources"] == [
+        {"role": "detection", "source": f"https://huggingface.co/PaddlePaddle/{name}_det_onnx"},
+        {"role": "recognition", "source": entry["source"]},
+        {"role": "orientation", "source": "https://huggingface.co/SWHL/RapidOCR"},
+    ]
+    for field in ("source", "license", "requiresAcceptance", "revision"):
+        assert status[field] == entry[field]
+    with pytest.raises(StoreError, match="license_required"):
+        item.install()
+    assert main(["list"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"models": [status]}
+    settings = Settings("a" * 43, tmp_path)
+    app = create_app(settings, adapters=[], store=store)
+    with TestClient(app, base_url="http://127.0.0.1:5321", client=("127.0.0.1", 40123)) as client:
+        result = client.get("/v1/models", headers={"Authorization": "Bearer " + settings.token})
+        assert result.json() == {"models": [status]}
+
+
+def test_ocr_sources_fallback_and_cache_identity(tmp_path: Path) -> None:
+    entry = _ocr_catalog_entry("PP-OCRv6_small")
+    original = parse(json.dumps(entry))
+    files = entry["files"]
+    for replacement in (
+        files[:-1],  # one publisher
+        [*files[:-1], {**files[-1], "url": None}],
+        [*files[:-1], {**files[-1], "url": files[-1]["url"].replace("huggingface.co", "huggingface.co.example.org")}],
+        [*files[:-1], {**files[-1], "url": files[-1]["url"].replace("RapidOCR", "other")}],
+        [*files, {**FILE, "path": "extra.yml"}],
+    ):
+        m = parse(json.dumps({**entry, "files": replacement}))
+        if len(replacement) == len(files):
+            assert m.key == original.key
+        status = Installation(tmp_path, m).status()
+        assert "sources" not in status
+        assert status["source"] == entry["source"]
+    assert "sources" not in Installation(tmp_path, parse(json.dumps(DATA))).status()
+
+
 @pytest.mark.parametrize(
     "path",
     [
