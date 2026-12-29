@@ -30,7 +30,13 @@ def test_manifest(adapter: Adapter) -> None:
     for item in data["files"]:
         assert item["size"] > 0 and re.fullmatch("[0-9a-f]{64}", item["sha256"])
         if item["path"] == "line_cls.onnx":
-            assert item["url"].startswith("https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/")
+            assert item["url"] == (
+                "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/"
+                "PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx"
+            )
+            assert item["size"] == 585532
+            assert item["sha256"] == "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c"
+            assert data["redirectHosts"] == ["us.aws.cdn.hf.co"]
         else:
             stage, ext = item["path"].split("_")[-1].split(".")
             prefix = f"https://huggingface.co/PaddlePaddle/{spec.model_name}_{stage}_onnx/resolve/"

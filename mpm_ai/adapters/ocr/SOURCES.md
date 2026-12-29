@@ -12,11 +12,13 @@ for offline import. No weights, converted dictionaries or samples ship here.
   and [recognition](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx),
   [v5 server detection](https://huggingface.co/PaddlePaddle/PP-OCRv5_server_det_onnx)
   and [recognition](https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_onnx).
-* The shared 0°/180° classifier is
-  [RapidAI/RapidOCR](https://www.modelscope.cn/models/RapidAI/RapidOCR)
-  `ch_ppocr_mobile_v2.0_cls_mobile.onnx` (Apache-2.0). The
-  [RapidOCR catalogue](https://github.com/RapidAI/RapidOCR/blob/7273a2a8f96ec140036b21888f7256e4d035078f/python/rapidocr/default_models.yaml)
-  lists the v3.10.0 file and digest. Its bytes match the classifier from
+* The shared 0°/180° classifier comes from the
+  [Hugging Face repository linked by RapidOCR](https://github.com/RapidAI/RapidOCRDocs/blob/d96dbde586e1b4196ddaff8d5dae1fa98f4a54ce/docs/blog/posts/about_model/download_onnx.md).
+  The pinned [SWHL/RapidOCR model card](https://huggingface.co/SWHL/RapidOCR/blob/1cfba2e90fc938db55889873735088de210cc173/README.md)
+  specifies Apache-2.0. Its `PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx`
+  has the same SHA-256 as `ch_ppocr_mobile_v2.0_cls_mobile.onnx` in the
+  [RapidOCR v3.10.0 catalogue](https://github.com/RapidAI/RapidOCR/blob/v3.10.0/python/rapidocr/default_models.yaml).
+  Its bytes match the classifier from
   rapidocr_onnxruntime 1.3.25 used in the photo evaluation. Baidu and the
   applicable PaddleOCR rights holders retain rights in the upstream model.
   RapidOCR converted or repackaged the classifier for ONNX. See the
