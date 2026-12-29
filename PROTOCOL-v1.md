@@ -1,0 +1,72 @@
+# MyPhotoMap AI · protocol 1
+
+GET /ping → 200 text/plain `pong`. GET /v1/capabilities and POST /predict require
+`Authorization: Bearer <PHOTOMAP_AI_TOKEN>`. The backend alone holds the token.
+Use an explicit loopback PHOTOMAP_AI_URL, no proxies or redirects.
+Example capabilities (illustrative identities only, never built in)
+
+```json
+{"protocolVersion":1,"serviceVersion":"0.1.0","features":["clip","ocr","facial-recognition"],"models":[
+  {"task":"clip","modelName":"sample","revision":"r1","preprocessing":"rgb-v1","dimension":768,"normalization":"l2","device":"cpu","ready":true},
+  {"task":"ocr","modelName":"sample-ocr","revision":"r2","preprocessing":"upright-v1","dimension":null,"normalization":"none","device":"cpu","ready":false},
+  {"task":"facial-recognition","modelName":"buffalo_l","revision":"r3","preprocessing":"align-v1","dimension":512,"normalization":"none","device":"cpu","ready":false}
+]}
+```
+
+Only registered tasks appear. Check ready per (task, modelName). It indicates local
+availability for the selected device, not residency. Compare all identity fields before
+reusing results. Additional status fields may appear. No implicit model or device swaps.
+
+POST multipart/form-data, field entries contains one JSON object. Include exactly one
+field text (nonempty UTF-8) or image (file, upright sRGB JPEG/PNG without metadata).
+Copy one entries line, substituting modelName from capabilities.
+
+```jsonl
+{"clip":{"textual":{"modelName":"sample"}}}
+{"clip":{"visual":{"modelName":"sample"}}}
+{"ocr":{"detection":{"modelName":"sample-ocr"},"recognition":{"modelName":"sample-ocr"}}}
+{"facial-recognition":{"detection":{"modelName":"buffalo_l","options":{"minScore":0.7}},"recognition":{"modelName":"buffalo_l"}}}
+```
+
+Image tasks can share one entries object. Recognition requires same-name detection.
+Success returns an object keyed by task, plus imageWidth and imageHeight for image.
+clip is a JSON array **string**. Face results are lists of objects with boundingBox
+(x1,y1,x2,y2 in pixels), score, embedding (JSON array string). OCR returns text,
+textScore, boxScore arrays and box as 8 normalized coordinates per line flattened.
+Empty successes for the two image recognition tasks
+
+```json
+{"imageWidth":640,"imageHeight":480,"ocr":{"box":[],"text":[],"boxScore":[],"textScore":[]},"facial-recognition":[]}
+```
+
+Non-2xx responses have a stable code in `{"detail":"model_missing"}`. Reject errors even with
+empty output. Unknown model 422, missing 503, unauthorized 401, bad image 400, oversized 413,
+busy 429, unavailable device 503, timeout 504, invalid model result 502. No /check or
+/represent on this service. Original Immich ML v4.0.1 lacks these extensions and auth.
+Require a separately selected legacy profile with known identity. Never downgrade after
+auth failure or infer support for Gemma or OCR v6 from ping.
+
+## Python integration contract
+
+Python 3.13, run `python -m mpm_ai`. Service reads PHOTOMAP_AI_TOKEN (required, 32+
+URL-safe ASCII characters), PHOTOMAP_AI_URL (default http://127.0.0.1:5321),
+PHOTOMAP_AI_HOME (default %LOCALAPPDATA%/MyPhotoMap-AI), PHOTOMAP_AI_DEVICE
+(cpu default, directml, cuda), PHOTOMAP_AI_IDLE_SECONDS (default 60).
+Keep tokens outside arguments. Tray/installer owns generation and secure storage.
+Dependency profiles under requirements/{cpu,directml,cuda}.txt, install one per environment.
+Append separate requirements files for adapter-specific dependencies.
+
+- Import types from `mpm_ai.contracts`. Add only your own module or package under
+  `mpm_ai/adapters/` named `search`, `ocr`, or `face`. Export `adapters() -> Iterable[Adapter]`.
+  One Adapter per distinct model name including precision. No heavy imports or downloads
+  on discovery. Factory load(verified_directory, runtime) returns a synchronous Model.
+  Use runtime.session(path_or_bytes, options=...) and runtime.device. close() releases resources.
+  predict(payload, options) receives a PIL RGB image or str and a dict keyed by supplied
+  slot name with options in wire casing, e.g. `{"textual":{}}`. Return the task value
+  only using JSON primitives per wire format. Raise on any failure.
+- File manager provides `mpm_ai.model_store.create_store(root: Path) -> ModelStore`
+  where root is PHOTOMAP_AI_HOME/models. ready(spec) is cheap and local, resolve(spec)
+  returns the verified immutable model directory or raises FileNotFoundError. No network
+  during inference. Agree on filenames and revision per spec with the adapter owners.
+- Core exposes `mpm_ai.main.create_app(settings, *, adapters=None, store=None)` and
+  `mpm_ai.config.Settings.from_env()`. Tests may inject adapters and a store.
