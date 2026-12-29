@@ -1,0 +1,74 @@
+"""Offline acceptance test for the actual x64 kit. All paths are temporary."""
+
+import argparse
+import os
+import socket
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+
+def smoke(archive):
+    with tempfile.TemporaryDirectory(prefix="mpm-win-") as tmp:
+        base = Path(tmp)
+        home = base / "test home"
+        local = base / "local"
+        root = local / "Programs/MyPhotoMap-AI"
+        home.mkdir()
+        local.mkdir()
+        sentinel = home / "settings"
+        sentinel.write_bytes(b"preserve")
+        kit = base / "MyPhotoMap-AI"
+        with zipfile.ZipFile(archive) as z:
+            for name in z.namelist():
+                if name.lower().endswith((".onnx", ".pb", ".safetensors", ".onnx_data", ".pt", ".xml", ".bin")):
+                    raise ValueError(name)
+            z.extractall(base)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PHOTOMAP_AI_")}
+        env.update(
+            LOCALAPPDATA=str(local),
+            TEMP=tmp,
+            TMP=tmp,
+            PHOTOMAP_AI_HOME=str(home),
+            PHOTOMAP_AI_URL=f"http://127.0.0.1:{port}",
+            PATH=env["SYSTEMROOT"] + "\\System32",
+        )
+
+        def check(exe, *args, code=0):
+            result = subprocess.run([exe, *args], cwd=base, env=env, timeout=120)
+            print(exe.name, *args, "=>", result.returncode, flush=True)
+            if result.returncode != code:
+                raise RuntimeError("Unexpected result")
+
+        setup = kit / "Setup.exe"
+        tray = root / "current/MyPhotoMap AI.exe"
+        check(setup, "install")
+        check(tray, "--smoke")
+        token = (home / "token.dpapi").read_bytes()
+        if len(token) <= 43:
+            raise RuntimeError("Expected a DPAPI blob")
+        check(tray, "--compact", "--smoke")
+        check(setup, "install")
+        check(setup, "rollback")
+        (kit / "files/revision.txt").write_text("damaged", "ascii")
+        check(setup, "install", code=4)
+        check(tray, "--smoke")
+        extra = root / "current/unknown.txt"
+        extra.write_bytes(b"preserve")
+        check(setup, "uninstall", code=4)
+        if extra.read_bytes() != b"preserve":
+            raise RuntimeError("Unexpected deletion")
+        extra.unlink()
+        check(setup, "uninstall")
+        if root.exists() or token != (home / "token.dpapi").read_bytes() or sentinel.read_bytes() != b"preserve":
+            raise RuntimeError("Unexpected uninstall result")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("archive", type=Path)
+    smoke(parser.parse_args().archive)

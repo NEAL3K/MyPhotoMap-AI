@@ -1,0 +1,190 @@
+"""Build a per-user x64 ZIP with the official embedded CPython and pinned wheel files."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from packages import HERE, LOCK, PYTHON, ROSLYN, digest, obtain, seal, unpack
+
+REPO = HERE.parent
+REQ = REPO / "requirements"
+ORT = {"cpu": "onnxruntime", "cuda": "onnxruntime-gpu", "directml": "onnxruntime-directml"}
+
+
+def pins(path):
+    for line in path.read_text("utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line or line == "-r base.txt":
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9_.-]+)(?:\[cuda,cudnn\])?==([A-Za-z0-9.]+)", line)
+        if not match:
+            raise ValueError("Require reviewed, pinned wheels: " + line)
+        name = match[1].replace("_", "-").lower()
+        if name not in LOCK or LOCK[name]["version"] != match[2]:
+            raise ValueError("Review wheel and update wheels.lock.json: " + line)
+        yield name
+
+
+def requirements():
+    for profile, expected in ORT.items():
+        actual = set(pins(REQ / (profile + ".txt")))
+        extras = {k for k, v in LOCK.items() if v["group"] == "cuda"} if profile == "cuda" else set()
+        if actual != {expected} | extras:
+            raise ValueError("Unexpected ORT profile")
+    selected = {"onnxruntime"}
+    for file in REQ.glob("*.txt"):
+        if file.stem in {*ORT, "test"}:
+            continue
+        for name in pins(file):
+            if name.startswith("onnxruntime") or LOCK[name]["group"] != "base":
+                raise ValueError("Plugins cannot choose a runtime")
+            selected.add(name)
+    return sorted(f"{name}=={LOCK[name]['version']}" for name in selected)
+
+
+def install_wheels(tmp, runtime, fetch):
+    targets = requirements()
+    # Pip sees only reviewed wheels in a new directory, with no index or source builds.
+    wheelhouse = tmp / "wheels"
+    wheelhouse.mkdir()
+    for item in LOCK.values():
+        if item["group"] == "base":
+            wheel = fetch(item)
+            shutil.copyfile(wheel, wheelhouse / wheel.name)
+    report = tmp / "report.json"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "pip",
+            "--isolated",
+            "install",
+            "--dry-run",
+            "--ignore-installed",
+            "--only-binary=:all:",
+            "--no-index",
+            "--find-links",
+            wheelhouse,
+            "--report",
+            report,
+            *targets,
+        ],
+        check=True,
+    )
+    sources = {"python": PYTHON}
+    for entry in json.loads(report.read_bytes())["install"]:
+        name = entry["metadata"]["name"].lower().replace("_", "-")
+        item = LOCK[name]
+        if item["group"] != "base" or entry["download_info"]["archive_info"]["hashes"]["sha256"] != item["sha256"]:
+            raise ValueError("Resolver returned an unapproved dependency")
+        sources[name] = item
+        unpack(wheelhouse / item["url"].rsplit("/", 1)[1], runtime / ("cpu" if name == "onnxruntime" else "lib"))
+    (runtime / "sources.json").write_text(json.dumps(sources, sort_keys=True, indent=2), "utf-8")
+
+
+def service_files(runtime):
+    # Only service source, bundled notices and adapter manifests. No user/cache directories.
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "mpm_ai", "licenses"], cwd=REPO).decode().split("\0")
+    for name in [*tracked, "LICENSE", "NOTICE.md", "PROTOCOL-v1.md"]:
+        if not name:
+            continue
+        path = Path(name)
+        if not (
+            path.suffix in {".py", ".md", ".LICENSE"}
+            or path.name == "LICENSE"
+            or (path.parent == Path("mpm_ai/adapters/manifests") and path.suffix == ".json")
+        ):
+            raise ValueError("Review service file: " + name)
+        target = runtime / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / path, target)
+    for name in ("packages.py", "host.py", "maintenance.py", "wheels.lock.json", "COMPONENTS.md"):
+        shutil.copyfile(HERE / name, runtime / name)
+
+
+def compile_ui(tmp, kit, compiler):
+    with zipfile.ZipFile(compiler) as archive:
+        for name in archive.namelist():
+            if name.startswith("tasks/net472/"):
+                archive.extract(name, tmp)
+    framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"
+    references = [
+        "mscorlib",
+        "System",
+        "System.Core",
+        "System.Drawing",
+        "System.Windows.Forms",
+        "System.Web.Extensions",
+    ]
+    for output, source in ((kit / "Setup.exe", "Setup.cs"), (kit / "files/MyPhotoMap AI.exe", "Tray.cs")):
+        subprocess.run(
+            [
+                tmp / "tasks/net472/csc.exe",
+                "/noconfig",
+                "/nostdlib+",
+                "/deterministic+",
+                "/nologo",
+                "/optimize+",
+                "/platform:x64",
+                "/target:winexe",
+                "/codepage:65001",
+                "/out:" + str(output),
+                *["/reference:" + str(framework / (ref + ".dll")) for ref in references],
+                HERE / "Windows.cs",
+                HERE / source,
+            ],
+            check=True,
+        )
+
+
+def build(cache, offline, out):
+    if sys.version_info[:2] != (3, 13) or sys.platform != "win32" or sys.maxsize <= 2**32:
+        raise SystemExit("Build on Windows x64 with CPython 3.13")
+    cache.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+
+    def fetch(item):
+        return obtain(item, cache, offline)
+
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    with tempfile.TemporaryDirectory(dir=out) as work:
+        tmp = Path(work)
+        kit = tmp / "MyPhotoMap-AI"
+        payload = kit / "files"
+        runtime = payload / "runtime"
+        (runtime / "lib").mkdir(parents=True)
+        (runtime / "cpu").mkdir()
+        compile_ui(tmp, kit, fetch(ROSLYN))
+        with zipfile.ZipFile(fetch(PYTHON)) as archive:
+            archive.extractall(runtime)
+        (runtime / "python313._pth").write_text("python313.zip\n.\nlib\ncpu\n", "ascii")
+        install_wheels(tmp, runtime, fetch)
+        service_files(runtime)
+        (payload / "revision.txt").write_text(commit + "\n", "ascii")
+        seal(payload)
+        target = out / f"MyPhotoMap-AI-{commit[:10]}-windows-x64.zip"
+        with zipfile.ZipFile(tmp / "kit.zip", "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for path in sorted(p for p in kit.rglob("*") if p.is_file()):
+                info = zipfile.ZipInfo(path.relative_to(tmp).as_posix())
+                info.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(info, path.read_bytes())
+        (tmp / "kit.zip").replace(target)
+        target.with_suffix(".zip.sha256").write_text(f"{digest(target)}  {target.name}\n", "ascii")
+        print(target)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--cache", type=Path, default=REPO / ".local/cache")
+    parser.add_argument("--out", type=Path, default=REPO / "dist")
+    args = parser.parse_args()
+    build(args.cache.resolve(), args.offline, args.out.resolve())
