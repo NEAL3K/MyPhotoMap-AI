@@ -5,40 +5,31 @@
   "source": "https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/tree/81999505043a05dbc3ff4c6ba9932d93a15216a4",
   "license": "Apache-2.0 upstream (timm/ViT-B-16-SigLIP2), Immich ONNX export has no separate license stated. Review before use.",
   "requiresAcceptance": true,
-  "redirectHosts": [
-    "us.aws.cdn.hf.co",
-    "cas-bridge.xethub.hf.co"
-  ],
   "files": [
     {
       "path": "textual/tokenizer.json",
       "size": 34362884,
-      "sha256": "2b35cc56fa15e8edef437bbd3943a7bce4441d5d765d5d35b3d1770ba0d22b44",
-      "url": "https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/81999505043a05dbc3ff4c6ba9932d93a15216a4/textual/tokenizer.json"
+      "sha256": "2b35cc56fa15e8edef437bbd3943a7bce4441d5d765d5d35b3d1770ba0d22b44"
     },
     {
       "path": "visual/model.onnx",
       "size": 155943,
-      "sha256": "896c732bf4aa73cb5c655e18130d4b8280a91ebc6a6ab534da25101ae5700bd1",
-      "url": "https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/81999505043a05dbc3ff4c6ba9932d93a15216a4/visual/model.onnx"
+      "sha256": "896c732bf4aa73cb5c655e18130d4b8280a91ebc6a6ab534da25101ae5700bd1"
     },
     {
       "path": "textual/model.onnx",
       "size": 131188,
-      "sha256": "2b17d14b712edddf3859f96c4b29b0c14bf1025001c294219c14546b0c1378b0",
-      "url": "https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/81999505043a05dbc3ff4c6ba9932d93a15216a4/textual/model.onnx"
+      "sha256": "2b17d14b712edddf3859f96c4b29b0c14bf1025001c294219c14546b0c1378b0"
     },
     {
       "path": "visual/model.safetensors",
       "size": 369189984,
-      "sha256": "8e3c06eeed62b02abc94b097e8ef8cb0c4e36683a66fbd11506113e5b1b15e4a",
-      "url": "https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/81999505043a05dbc3ff4c6ba9932d93a15216a4/visual/model.safetensors"
+      "sha256": "8e3c06eeed62b02abc94b097e8ef8cb0c4e36683a66fbd11506113e5b1b15e4a"
     },
     {
       "path": "textual/model.safetensors",
       "size": 736014408,
-      "sha256": "747e4158b23018a8aa208e91b5e4d69d7823c549f7f41ea5f4d5a1a68778981c",
-      "url": "https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/81999505043a05dbc3ff4c6ba9932d93a15216a4/textual/model.safetensors"
+      "sha256": "747e4158b23018a8aa208e91b5e4d69d7823c549f7f41ea5f4d5a1a68778981c"
     }
   ]
 }

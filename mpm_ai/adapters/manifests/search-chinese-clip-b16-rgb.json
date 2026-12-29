@@ -5,22 +5,16 @@
   "source": "https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/tree/f26904860903e70e050b8f48255e5f48401816e9",
   "license": "OFA-Sys Chinese-CLIP code MIT. Xenova ONNX weight license unspecified. Confirm rights before use.",
   "requiresAcceptance": true,
-  "redirectHosts": [
-    "us.aws.cdn.hf.co",
-    "cas-bridge.xethub.hf.co"
-  ],
   "files": [
     {
       "path": "tokenizer.json",
       "size": 439124,
-      "sha256": "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839",
-      "url": "https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/resolve/f26904860903e70e050b8f48255e5f48401816e9/tokenizer.json"
+      "sha256": "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839"
     },
     {
       "path": "onnx/model.onnx",
       "size": 753665706,
-      "sha256": "d4e282affd5f09e196856cc63fbd0e77c576f598fdf6f6bb78ee61f1ef7cd770",
-      "url": "https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/resolve/f26904860903e70e050b8f48255e5f48401816e9/onnx/model.onnx"
+      "sha256": "d4e282affd5f09e196856cc63fbd0e77c576f598fdf6f6bb78ee61f1ef7cd770"
     }
   ]
 }
