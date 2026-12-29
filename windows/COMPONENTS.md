@@ -7,7 +7,8 @@ is not a public source offer. See LICENSE, NOTICE.md, licenses/ and PROTOCOL-v1.
 
 ## Installed materials
 
-Paths below are relative to `files/runtime/`. Join `third-party.json` and
+Paths below are relative to `files/runtime/` unless they start with `../` or
+name the install root. Join `third-party.json` and
 `sources.json` by package name to trace each selected archive to its URL, size
 and SHA-256. Within each entry, resolve notice, metadata and native binary paths
 under `directory`. The project links come from wheel metadata. Use
@@ -33,7 +34,8 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
   `../build-source/windows/build.py` records compiler arguments. Setup.exe and
   MyPhotoMap AI.exe use the adjacent Setup.cs and Tray.cs respectively, both with
   Windows.cs. The kit retains service code, packaging helpers and build inputs for
-  review. Before delivery verify the full source tree at `../revision.txt`, changes,
+  review. That excerpt cannot rebuild the kit by itself: build.py also needs
+  windows/packages.py and the Git checkout of the recorded revision. Before delivery verify the full source tree at `../revision.txt`, changes,
   interface definitions, build and installation steps, source access and signing.
 * When selected, OpenCV headless retains cv2/LICENSE.txt and cv2/LICENSE-3RD-PARTY.txt.
   This still-image kit omits the [optional video plugin](https://github.com/opencv/opencv/blob/4.13.0/3rdparty/ffmpeg/readme.txt)
@@ -44,10 +46,12 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
 
 ## Inference providers
 
-* [ONNX Runtime](https://github.com/microsoft/onnxruntime) CPU 1.32.0 lives in runtime/cpu.
+* [ONNX Runtime](https://github.com/microsoft/onnxruntime) CPU 1.32.0 lives in `cpu/`
+  (`files/runtime/cpu/` in the kit).
   Preserve LICENSE and ThirdPartyNotices.txt per variant. The two optional providers
-  are acquired locally only after explicit permission. Each is installed under
-  components/<device>-<lock digest>, with its own sources.json and notices. Prior
+  are acquired locally only after explicit permission. Each is installed outside
+  the payload, under `components/<device>-<lock digest>` in the install root
+  (next to `current/` and `previous/`), with its own sources.json and notices. Prior
   versions remain usable across rollback. Never publish those folders.
 * [DirectML EP](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)
   1.24.4 contains a separate DirectML.dll. See the [build reference](https://github.com/microsoft/onnxruntime/blob/v1.24.4/cmake/external/dml.cmake)
@@ -60,7 +64,11 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
   and [cuDNN terms](https://docs.nvidia.com/cudnn/reference/eula/). Check redistribution,
   proprietary and AGPL compatibility independently before any external delivery.
 
-The service owns PHOTOMAP_AI_HOME, credentials, CLI model validation and model licenses.
-The tray only passes the requested device and uses the local /ping endpoint, without
-credentials, proxies or redirects. The model import command takes the selected manifest
-identity and directory. No component or model is acquired on launch.
+The service and its bundled model CLI own PHOTOMAP_AI_HOME, credentials, model
+validation and model license checks. To start the service and show its status, the tray
+only passes the selected device and calls the local /ping endpoint, without credentials,
+proxies or redirects. For model and optional component management it also runs the
+bundled CLIs as local child processes without the token variable: model list, download,
+pause, and import of the selected manifest identity from a chosen folder, and component
+installation after explicit confirmation. No component or model is acquired on launch.
+The Chinese user guide is docs/windows.md in the source repository.
