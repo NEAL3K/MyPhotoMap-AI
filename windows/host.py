@@ -81,9 +81,26 @@ def component(device, accepted, source=None):
 
 
 def supervise():
-    # A closed pipe also stops the service if the UI goes away unexpectedly.
-    sys.stdin.buffer.read(1)
-    _thread.interrupt_main()
+    # A blocking CRT read on fd 0 can stall Windows multiprocessing spawn.
+    # Detach stdin before starting the reader. Only the monitor owns the pipe.
+    pipe = os.dup(0)
+
+    def watch():
+        try:
+            os.read(pipe, 1)
+        except OSError:
+            pass  # Treat a broken pipe like EOF when the tray disappears.
+        finally:
+            os.close(pipe)
+        _thread.interrupt_main()
+
+    try:
+        with open(os.devnull, "rb") as sink:
+            os.dup2(sink.fileno(), 0)
+        threading.Thread(target=watch, daemon=True).start()
+    except Exception:
+        os.close(pipe)
+        raise
 
 
 def contain_workers():
@@ -130,7 +147,7 @@ def run():
         create_app(Settings.from_env())
         return
     contain_workers()
-    threading.Thread(target=supervise, daemon=True).start()
+    supervise()
     main()
 
 

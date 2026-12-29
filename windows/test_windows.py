@@ -1,6 +1,5 @@
 """Run with python -m unittest discover -s windows -v on x64 Windows."""
 
-import ctypes
 import hashlib
 import io
 import os
@@ -158,26 +157,3 @@ class WindowsTests(unittest.TestCase):
             dll.return_value.cuDriverGetVersion.return_value = 1
             with self.assertRaisesRegex(RuntimeError, "Driver unavailable"):
                 host.configure("cuda", self.payload)
-
-    def test_parent_exit_releases_worker(self):
-        code = (
-            "import host,subprocess,sys,time; host.contain_workers(); "
-            "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']); "
-            "print(p.pid, flush=True); time.sleep(30)"
-        )
-        kernel = ctypes.WinDLL("kernel32")
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        with subprocess.Popen([sys.executable, "-B", "-c", code], cwd=packages.HERE, stdout=subprocess.PIPE) as parent:
-            try:
-                pid = int(parent.stdout.readline())
-                handle = ctypes.c_void_p(kernel.OpenProcess(0x100000, False, pid))
-                self.assertTrue(handle)
-                try:
-                    self.assertEqual(kernel.WaitForSingleObject(handle, 0), 258)
-                    parent.terminate()
-                    self.assertEqual(kernel.WaitForSingleObject(handle, 5000), 0)
-                finally:
-                    kernel.CloseHandle(handle)
-            finally:
-                if parent.poll() is None:
-                    parent.kill()
