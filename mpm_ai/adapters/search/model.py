@@ -9,7 +9,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
-from tokenizers import Tokenizer
 
 from mpm_ai.contracts import ModelSpec, Options, Runtime
 from mpm_ai.errors import Failure
@@ -61,6 +60,8 @@ class SearchModel:
 
     def _encode(self, text: str, filename: str = "tokenizer.json") -> list[int]:
         if self._tokenizer is None:
+            from tokenizers import Tokenizer
+
             self._tokenizer = Tokenizer.from_file(str(self._directory / filename)).compile()
         return list(self._tokenizer.encode(text).ids)
 
