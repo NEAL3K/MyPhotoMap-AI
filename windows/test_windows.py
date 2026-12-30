@@ -2,7 +2,9 @@
 
 import hashlib
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -139,6 +141,20 @@ class WindowsTests(unittest.TestCase):
         with patch("packages.time.sleep"):
             self.assertEqual(packages.move_new(stage, "target"), "moved")
         self.assertEqual(stage.rename.call_count, 3)
+
+    def test_temporary_copy_is_removed_once_it_is_released(self):
+        source = (packages.HERE / "Uninstall.cs").read_text("utf-8")
+        (literal,) = re.findall(r'const string Cleanup = (".*");', source)
+        copy = self.base / "copy"
+        copy.mkdir()
+        shell = Path(os.environ["SYSTEMROOT"]) / "System32/cmd.exe"
+        with (copy / "Uninstall.exe").open("wb"):
+            # The escapes of this C# string are the same in JSON.
+            process = subprocess.Popen(f"{shell} {json.loads(literal)}", env=dict(os.environ, MPM_COPY=str(copy)))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(2)
+        process.wait(20)
+        self.assertFalse(copy.exists())
 
     def test_refuse_unowned_tree(self):
         protected = self.root / "current/unrelated"

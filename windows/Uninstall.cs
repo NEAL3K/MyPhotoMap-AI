@@ -221,15 +221,16 @@ internal sealed class Uninstall : Form
         }
     }
 
+    // The inner brackets matter: without them the wait belongs to the if and never runs.
+    const string Cleanup = "/d /q /c for /l %n in (1,1,30) do @(rd /s /q \"%MPM_COPY%\" 2>nul & (if not exist \"%MPM_COPY%\\\" exit) & \"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul)";
+
     // A running program cannot delete itself. The command only ever gets the folder that Detach has made.
     static void Discard()
     {
         string folder = DesktopApp.Base.TrimEnd('\\');
         if (!Path.GetFileName(folder).StartsWith(Copy)) return;
         string system = Environment.SystemDirectory;
-        var start = new ProcessStartInfo(Path.Combine(system, "cmd.exe"),
-            "/d /q /c for /l %n in (1,1,30) do @(rd /s /q \"%MPM_COPY%\" 2>nul & if not exist \"%MPM_COPY%\\\" exit"
-            + " & \"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul)") {
+        var start = new ProcessStartInfo(Path.Combine(system, "cmd.exe"), Cleanup) {
             CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = system };
         start.EnvironmentVariables["MPM_COPY"] = folder;
         Process.Start(start).Dispose();
