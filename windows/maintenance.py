@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from packages import (
@@ -108,7 +109,6 @@ def unfinished(path):
 
 def uninstall(root, home, models):
     """Returns the model folders that keep other files. Can be repeated after a failure."""
-    # The uninstaller itself goes last. Until then Windows can start it again.
     managed = [root / name for name in VERSIONS if (root / name).exists()]
     incomplete = []
     components = root / "components"
@@ -124,7 +124,8 @@ def uninstall(root, home, models):
     uninstaller = root / "uninstall"
     # Check everything before the first deletion.
     trees = [(p, owned(p)) for p in managed]
-    last = owned(uninstaller) if uninstaller.exists() else None
+    if uninstaller.exists():
+        owned(uninstaller)
     kept = []
     if models:
         from mpm_ai.model_store import removal
@@ -138,8 +139,6 @@ def uninstall(root, home, models):
         components.rmdir()
     if models:
         removal.forget(home)
-    if last is not None:
-        clear(uninstaller, last)
     return kept
 
 
@@ -152,6 +151,8 @@ def maintain(root, action, payload=PAYLOAD, models=False):
     owner = root / ".installation"
     if action == "install":
         root.mkdir(parents=True, exist_ok=True)
+    if action == "uninstall" and not os.path.lexists(root):
+        return []
     plain(root)
     if not os.path.lexists(owner):
         # An uninstall keeps the folder for the user's own files, and an older kit keeps the uninstaller.
@@ -159,6 +160,8 @@ def maintain(root, action, payload=PAYLOAD, models=False):
         vacant = not any(os.path.lexists(root / name) for name in VERSIONS)
         if action == "install" and vacant or action == "uninstall" and (root / "uninstall/contents.json").is_file():
             owner.write_bytes(MARKER)
+        elif action == "uninstall" and vacant:
+            return []  # Nothing of ours is left, as after an uninstall that could not remove the empty folder.
     with plain(owner).open("r+b") as handle:
         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         if handle.read() != MARKER:
@@ -168,9 +171,15 @@ def maintain(root, action, payload=PAYLOAD, models=False):
         else:
             _maintain(root, action, payload)
             return []
-    owner.unlink()
-    if not any(root.iterdir()):
-        root.rmdir()
+    patiently(owner.unlink)
+    # Everything that Windows could start is gone, so the entry has to go as well. A folder that is open
+    # somewhere may stay behind. The window names it, and the next installation uses it again.
+    with suppress(OSError):
+        uninstaller = root / "uninstall"
+        if uninstaller.exists():
+            clear(uninstaller, owned(uninstaller))
+        if not any(root.iterdir()):
+            patiently(root.rmdir)
     return kept
 
 

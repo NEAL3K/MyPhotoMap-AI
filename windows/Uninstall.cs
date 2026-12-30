@@ -172,8 +172,12 @@ internal sealed class Uninstall : Form
         if (!all) left = "模型还在：\r\n" + before.path;
         else if (report != null && report.kept != null && report.kept.Length > 0)
             left = "模型文件夹里有和模型清单对不上的文件，没有删除：\r\n" + String.Join("\r\n", report.kept);
-        if (Directory.Exists(DesktopApp.Root))
-            left += (left.Length > 0 ? "\r\n\r\n" : "") + "程序文件夹里还有别的文件，没有删除：\r\n" + DesktopApp.Root;
+        if (Directory.Exists(DesktopApp.Root)) {
+            bool files = true;
+            try { files = Directory.EnumerateFiles(DesktopApp.Root, "*", SearchOption.AllDirectories).Any(); } catch { }
+            left += (left.Length > 0 ? "\r\n\r\n" : "") + (files ? "程序文件夹里还有别的文件，没有删除：" :
+                "程序文件夹正在使用，留下了空文件夹：") + "\r\n" + DesktopApp.Root;
+        }
         if (!Setup.Unregister()) left += (left.Length > 0 ? "\r\n\r\n" : "") + "快捷方式或「设置 → 应用」里的入口没有删掉。";
         Result = "已卸载。" + (left.Length > 0 ? "\r\n\r\n" + left : "");
         Close();

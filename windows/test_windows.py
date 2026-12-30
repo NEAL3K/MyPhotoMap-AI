@@ -141,12 +141,13 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(stage.rename.call_count, 3)
 
     def test_refuse_unowned_tree(self):
-        self.root.mkdir(parents=True)
-        protected = self.root / "unrelated"
+        protected = self.root / "current/unrelated"
+        protected.parent.mkdir(parents=True)
         protected.write_text("keep")
-        with self.assertRaises(FileNotFoundError):
-            maintenance.maintain(self.root, "uninstall")
-        self.assertEqual(protected.read_text(), "keep")
+        for action in ("install", "uninstall"):
+            with self.assertRaises(FileNotFoundError):
+                maintenance.maintain(self.root, action, self.payload)
+        self.assertEqual([p for p in self.root.rglob("*") if p.is_file()], [protected])
 
     @patch("maintenance.probe")
     def test_uninstall_keeps_the_models_unless_asked(self, probe):
@@ -186,6 +187,24 @@ class WindowsTests(unittest.TestCase):
             maintenance.maintain(self.root, "install", self.payload)
             self.assertEqual((self.root / "current/file").read_text(), "v1")
         self.assertEqual({p.read_text() for p in mine}, {"mine"})
+
+    @patch("maintenance.probe")
+    def test_a_folder_in_use_does_not_undo_a_finished_uninstall(self, probe):
+        for name in (".", "uninstall"):
+            maintenance.maintain(self.root, "install", self.payload)
+            # A terminal or Explorer window that is open in the folder.
+            command = [sys.executable, "-c", "input()"]
+            with subprocess.Popen(command, cwd=self.root / name, stdin=subprocess.PIPE) as holder:
+                with patch("packages.time.sleep"):
+                    self.assertEqual(maintenance.maintain(self.root, "uninstall"), [])
+                    self.assertEqual([p for p in self.root.rglob("*") if p.is_file()], [])
+                    self.assertEqual(maintenance.maintain(self.root, "uninstall"), [])
+                holder.communicate(b"\n")
+            maintenance.maintain(self.root, "install", self.payload)
+            self.assertTrue((self.root / "uninstall/Uninstall.exe").exists())
+        maintenance.maintain(self.root, "uninstall")
+        self.assertFalse(self.root.exists())
+        self.assertEqual(maintenance.maintain(self.root, "uninstall"), [])
 
     @patch("maintenance.probe")
     def test_uninstall_checks_first_and_goes_on_after_a_failure(self, probe):
