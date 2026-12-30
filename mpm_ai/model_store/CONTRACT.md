@@ -110,7 +110,9 @@ the manifests before the setting changes, and only then are the old files remove
 Installed models that FOLDER already contains are used after hashing. Incomplete
 downloads are not moved. A failure, or closed stdin with --supervised, keeps the old
 folder and removes what this move wrote. `HOME/location.move` lets the next command or
-service start do the same after a power failure. Links and unknown files inside a model's
+service start do the same after a power failure. While the drive of that move is missing,
+the file stays and another relocate keeps it as `earlier`, so the move is taken back once the
+drive returns. Links and unknown files inside a model's
 folder stop the move, with the entry's name in the error object. Other entries stay
 where they are and set leftover in the result.
 
@@ -119,4 +121,5 @@ deletes only files whose path, size and hash match an installed manifest, partia
 by path and size, and the store's own markers. Damaged files, revisions that are no longer in
 the catalog, links and other files stay. Folders are removed only when empty. It then
 deletes `token.dpapi`, `device`, `location` and `service.lock` from HOME. When the named
-models folder is gone, nothing in it or in HOME is deleted.
+models folder is gone, nothing in it or in HOME is deleted. Folders of an unfinished move that
+are gone are returned with the folders that keep other files.

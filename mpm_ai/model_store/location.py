@@ -178,6 +178,42 @@ def _pairs(source: Path, target: Path, *, chosen: bool = True) -> list[Pair]:
     return [(Installation(source, m), Installation(target, m, chosen=chosen)) for m in catalog()]
 
 
+def journals(home: Path) -> list[dict[str, Any]]:
+    """The last move, if it is not settled yet, and earlier ones that wait for their drive."""
+    try:
+        journal = json.loads((home / JOURNAL).read_text("utf-8"))
+    except FileNotFoundError:
+        return []
+    found = [journal]
+    while journal := journal.get("earlier"):
+        found.append(journal)
+    return found
+
+
+def _close(home: Path, journal: dict[str, Any]) -> None:
+    if earlier := journal.get("earlier"):
+        _write(home / JOURNAL, json.dumps(earlier))
+    else:
+        remove(home / JOURNAL)
+
+
+def _used(home: Path, journal: dict[str, Any]) -> bool:
+    return _same(current(home)[0], Path(journal["target"]))
+
+
+def _reachable(journal: dict[str, Any]) -> bool:
+    """Whether the drive is there that this move has written to. Without it nothing can be taken back."""
+    target = Path(journal["target"])
+    if not next(p for p in (target, *target.parents) if str(p) not in journal["created"]).is_dir():
+        return False
+    # Another disk may have the same letter. A renamed model is always in one of the two folders.
+    return not journal["rename"] or all(
+        src.live.is_dir() or dst.live.is_dir()
+        for src, dst in _pairs(Path(journal["source"]), target)
+        if dst.manifest.key in journal["models"]
+    )
+
+
 def _undo(journal: dict[str, Any]) -> None:
     """The old folder stays in use. Take back or remove only what this move has put in the new one."""
     for src, dst in _pairs(Path(journal["source"]), Path(journal["target"])):
@@ -186,6 +222,7 @@ def _undo(journal: dict[str, Any]) -> None:
         if not journal["rename"]:
             _patiently(partial(_discard, dst), 8)
         elif directory(dst.live) and not directory(src.live):
+            directory(src.base, create=True, private=False)
             _patiently(partial(dst.live.rename, src.live))
     for folder in reversed(journal["created"]):
         _rmdir(Path(folder))
@@ -208,28 +245,27 @@ def _finish(home: Path, source: Path, target: Path) -> bool:
 
 
 def _settle(home: Path) -> None:
-    path = home / JOURNAL
-    try:
-        journal = json.loads(path.read_text("utf-8"))
-        source, target = Path(journal["source"]), Path(journal["target"])
-    except FileNotFoundError:
+    journal = next(iter(journals(home)), None)
+    if journal is None:
         return
-    if _same(current(home)[0], target):
+    if _used(home, journal):
         # The new folder works already. Clearing the old one can wait for the next time.
         with suppress(StoreError, OSError):
-            if _finish(home, source, target):
-                remove(path)
-    else:
+            if _finish(home, Path(journal["source"]), Path(journal["target"])):
+                _close(home, journal)
+    elif _reachable(journal):
         _undo(journal)
-        remove(path)
+        _close(home, journal)
 
 
 def settle(home: Path) -> None:
     """Complete or take back a move that was cut off, for example by a power failure."""
-    if (home / JOURNAL).exists():
-        # Busy means that the move is still running. Anything else is tried again next time.
-        with suppress(StoreError, OSError), _alone(home):
-            _settle(home)
+    # Busy means that the move is still running. Anything else is tried again next time.
+    with suppress(StoreError, OSError):
+        # Do not take the lock from a starting service while there is nothing to do but wait for a drive.
+        if (found := journals(home)) and (_used(home, found[0]) or _reachable(found[0])):
+            with _alone(home):
+                _settle(home)
 
 
 def _commit(home: Path, target: Path) -> None:
@@ -271,7 +307,8 @@ def relocate(
             return False
         _move(home, source, target, available, progress, cancelled)
         _settle(home)
-        waiting = (home / JOURNAL).exists()  # our own old files, removed next time
+        # Our own old files, removed next time.
+        waiting = any(_same(Path(j["target"]), target) for j in journals(home))
         return available and not waiting and directory(source) and any(source.iterdir())
 
 
@@ -323,7 +360,10 @@ def _move(
         if needed and shutil.disk_usage(anchor).free < needed + RESERVE:
             raise StoreError("disk_full")
         created += [dst.base for _, dst in moving if not dst.base.exists()] if rename else []
+        # Keep a move that waits for its drive. One that is in use already only leaves old copies behind.
+        earlier = [j for j in journals(home) if not _same(Path(j["target"]), source)]
         journal: dict[str, Any] = {
+            "earlier": earlier[0] if earlier else None,
             "source": str(source),
             "target": str(target),
             "models": [],
@@ -353,8 +393,9 @@ def _move(
                     dst.approve(receipts[dst.live])
             _commit(home, target)
         except BaseException:
-            _undo(journal)
-            remove(home / JOURNAL)
+            if _reachable(journal):
+                _undo(journal)
+                _close(home, journal)
             raise
     with suppress(StoreError, OSError):
         for dst in checking:

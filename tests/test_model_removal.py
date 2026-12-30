@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_model_location import chosen, home, install, listing, ready  # noqa: F401
@@ -72,6 +73,26 @@ def test_missing_folder_deletes_nothing(home: Path, models: Path, chosen: Path) 
     with pytest.raises(StoreError, match="location_missing"):
         erase(home)
     assert (contents(chosen), contents(home)) == before
+
+
+def test_folder_of_an_interrupted_move_is_named(
+    home: Path,  # noqa: F811
+    chosen: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(home, tmp_path)
+
+    def unplug(*_: Any) -> None:
+        chosen.rename(tmp_path / "unplugged")
+        raise OSError("unplugged")
+
+    monkeypatch.setattr("mpm_ai.model_store.location._commit", unplug)
+    with pytest.raises(OSError, match="unplugged"):
+        relocate(home, chosen)
+    before = contents(tmp_path / "unplugged")
+    assert before and erase(home) == [chosen / "MyPhotoMap-AI" / "models"]
+    assert contents(tmp_path / "unplugged") == before and not (home / "models").exists()
 
 
 def test_looking_changes_nothing(home: Path, models: Path, tmp_path: Path) -> None:  # noqa: F811

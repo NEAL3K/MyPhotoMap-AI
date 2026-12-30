@@ -1,13 +1,12 @@
 """Uninstalling. Deletes only what the store wrote itself, and never follows a link to it."""
 
 import hashlib
-import json
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from .filesystem import check, directory, exclusive, read_marker, remove
-from .location import FOLDER, JOURNAL, LOCATION, _alone, _patiently, _same, _settle, current
+from .location import FOLDER, JOURNAL, LOCATION, _alone, _patiently, _same, _settle, current, journals
 from .manifest import File, StoreError, catalog
 from .store import Installation, io_code
 
@@ -108,17 +107,19 @@ def _erase_model(item: Installation) -> None:
 
 
 def erase(home: Path) -> list[Path]:
-    """Delete the models. Returns the folders that keep files the manifests do not account for."""
+    """Delete the models. Returns the folders that keep files the manifests do not account for,
+    and those of an interrupted move whose drive is not there."""
     if not home.exists():
         return []
     with _alone(home):
         _settle(home)
         root, chosen = current(home)
-        roots = [root]
-        if (home / JOURNAL).exists():  # The old folder of a move could not be cleared yet.
-            roots.append(Path(json.loads((home / JOURNAL).read_text("utf-8"))["source"]))
+        # A move that is not settled yet may have models of ours in both of its folders.
+        unsettled = [Path(journal[side]) for journal in journals(home) for side in ("source", "target")]
+        roots = list(dict.fromkeys([root, *unsettled]))
         if chosen and not (root.is_absolute() and directory(root)):
             raise StoreError("location_missing")
+        away = [folder for folder in unsettled if not folder.is_relative_to(home) and not directory(folder)]
         for folder in roots:
             if directory(folder):
                 for manifest in catalog():
@@ -129,7 +130,7 @@ def erase(home: Path) -> list[Path]:
         # The folder may be gone now. The setting must not make it look like a missing drive.
         _remove(home / LOCATION)
         _remove(home / JOURNAL)
-        return [folder for folder in roots if directory(folder)]
+        return [folder for folder in roots if directory(folder) or folder in away]
 
 
 def forget(home: Path) -> None:

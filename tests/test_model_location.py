@@ -172,6 +172,37 @@ def test_power_failure(
         assert location.current(home) == (home / "models", False) and listing(chosen) == set()
 
 
+def test_move_is_taken_back_when_the_drive_returns(
+    home: Path, chosen: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_drive: bool
+) -> None:
+    install(home, tmp_path)
+    install(home, tmp_path, "two")
+    unplugged, other = tmp_path / "unplugged", tmp_path / "other"
+    other.mkdir()
+
+    def unplug(*_: Any) -> None:
+        chosen.rename(unplugged)
+        raise OSError("unplugged")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(location, "_commit", unplug)
+        with pytest.raises(OSError, match="unplugged"):
+            relocate(home, chosen)
+    settle(home)
+    assert (home / location.JOURNAL).exists() and location.current(home) == (home / "models", False)
+    # Using another folder meanwhile must not forget the first one, whether that move works or not.
+    with pytest.raises(StoreError, match="cancelled"):
+        relocate(home, other, cancelled=lambda: True)
+    assert not relocate(home, other)
+    assert ready(home) == ([] if same_drive else ["one", "two"])
+    assert (home / location.JOURNAL).exists()
+    unplugged.rename(chosen)
+    settle(home)
+    assert not (home / location.JOURNAL).exists() and listing(chosen) == set()
+    relocate(home, home)
+    assert ready(home) == ["one", "two"] and listing(other) == set()
+
+
 def test_existing_folder_is_used_by_hash(home: Path, chosen: Path, tmp_path: Path) -> None:
     install(home, tmp_path)
     install(home, tmp_path, "two")

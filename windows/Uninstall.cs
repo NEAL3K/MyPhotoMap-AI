@@ -170,8 +170,12 @@ internal sealed class Uninstall : Form
         }
         string left = "";
         if (!all) left = "模型还在：\r\n" + before.path;
-        else if (report != null && report.kept != null && report.kept.Length > 0)
-            left = "模型文件夹里有和模型清单对不上的文件，没有删除：\r\n" + String.Join("\r\n", report.kept);
+        else if (report != null && report.kept != null) {
+            var there = report.kept.ToLookup(Directory.Exists);
+            if (there[true].Any()) left = "模型文件夹里有和模型清单对不上的文件，没有删除：\r\n" + String.Join("\r\n", there[true]);
+            if (there[false].Any()) left += (left.Length > 0 ? "\r\n\r\n" : "")
+                + "上次移动模型没有完成，找不到这个文件夹，里面的模型没有删除：\r\n" + String.Join("\r\n", there[false]);
+        }
         if (Directory.Exists(DesktopApp.Root)) {
             bool files = true;
             try { files = Directory.EnumerateFiles(DesktopApp.Root, "*", SearchOption.AllDirectories).Any(); } catch { }
