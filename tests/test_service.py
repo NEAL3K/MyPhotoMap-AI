@@ -202,8 +202,11 @@ def test_access_limits_and_availability(tmp_path: Path) -> None:
         (tmp_path / "broken").touch()
         assert post(client).status_code == 503
         (tmp_path / "broken").unlink()
-        assert image(client, raw=b"truncated").json() == {"detail": "invalid_image"}
-        assert post(client).status_code == 200
+        assert image(client).status_code == 200
+        rejected = image(client, raw=b"truncated")
+        assert rejected.status_code == 400 and rejected.json() == {"detail": "invalid_image"}
+        assert image(client).status_code == 200
+        assert (tmp_path / "loads").read_text().splitlines() == ["load"]
         (tmp_path / "ok").unlink()
         assert post(client).status_code == 503
         assert not status(client)["loaded"]

@@ -43,7 +43,15 @@ def _serve(pipe: Connection, spec: ModelSpec, directory: Path, device: Device, s
         while (request := pipe.recv()) is not None:
             raw, options = request
             try:
-                payload = decode_pil(raw) if isinstance(raw, bytes) else raw
+                try:
+                    payload = decode_pil(raw) if isinstance(raw, bytes) else raw
+                except Failure as exc:
+                    # Only these decoder rejections occur before touching the model.
+                    if (exc.status, exc.code) not in {(400, "invalid_image"), (413, "image_too_large")}:
+                        raise
+                    pipe.send_bytes(json.dumps({"input_error": exc.code, "status": exc.status}).encode())
+                    del raw, request
+                    continue
                 width, height = (0, 0) if isinstance(payload, str) else payload.size
                 if model is None:
                     adapter = supplied or next(item for item in discover() if item.spec == spec)

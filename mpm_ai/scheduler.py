@@ -122,9 +122,12 @@ class Scheduler:
             # Never reuse a failed or cancelled native session.
             self._expire(spec, force=True)
             raise
+        self.expiry[spec] = asyncio.get_running_loop().call_later(self.settings.idle_seconds, self._expire, spec)
+        if "input_error" in result:
+            # The decoder rejected this request. Preserve the prior loaded/device state.
+            raise Failure(result["status"], result["input_error"])
         self.failed_devices.discard(spec)
         self.actual[spec] = result["device"]
-        self.expiry[spec] = asyncio.get_running_loop().call_later(self.settings.idle_seconds, self._expire, spec)
         return result
 
     async def predict(self, entries: list[Entry], payload: bytes | str) -> tuple[InferenceResponse, Device | None]:
