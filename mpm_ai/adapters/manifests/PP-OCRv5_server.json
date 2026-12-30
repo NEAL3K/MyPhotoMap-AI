@@ -1,0 +1,43 @@
+{
+  "task": "ocr",
+  "modelName": "PP-OCRv5_server",
+  "revision": "paddle-onnx-r1",
+  "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_onnx",
+  "license": "Apache-2.0",
+  "requiresAcceptance": false,
+  "redirectHosts": [
+    "us.aws.cdn.hf.co"
+  ],
+  "files": [
+    {
+      "path": "server_det.onnx",
+      "size": 88116791,
+      "sha256": "10803475a591f7dc623e24670fb5752ec94d39a1f8cf069aac1b6f0ce19cfc85",
+      "url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_det_onnx/resolve/dcf248c4dcc064c6d030db241255f9e8fbc6733a/inference.onnx"
+    },
+    {
+      "path": "server_det.yml",
+      "size": 903,
+      "sha256": "28fb721efc3634fc8aa677e474b9602cb815a91cf569ef357a7a553d7b3ce685",
+      "url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_det_onnx/resolve/dcf248c4dcc064c6d030db241255f9e8fbc6733a/inference.yml"
+    },
+    {
+      "path": "line_cls.onnx",
+      "size": 585532,
+      "sha256": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+      "url": "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx"
+    },
+    {
+      "path": "server_rec.onnx",
+      "size": 84503027,
+      "sha256": "d9dc333c9c7b042c6dffb8e33d72b6f65c9c1d463d0a3c2f78174fea55e94752",
+      "url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_onnx/resolve/b70df217f4fd99d14f970bad092cebe7d74cc4d1/inference.onnx"
+    },
+    {
+      "path": "server_rec.yml",
+      "size": 148345,
+      "sha256": "2c719dba044c4e2228aef8ff92f5f575394d75d24c16de096a33b7cfd902f66d",
+      "url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_onnx/resolve/b70df217f4fd99d14f970bad092cebe7d74cc4d1/inference.yml"
+    }
+  ]
+}

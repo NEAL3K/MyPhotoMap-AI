@@ -1,0 +1,44 @@
+{
+  "task": "clip",
+  "modelName": "embeddinggemma-2-70-fp16",
+  "revision": "daa72c51243991dfcaf9f9137d2c573d8f7790c0",
+  "source": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0",
+  "license": "Apache-2.0",
+  "requiresAcceptance": false,
+  "redirectHosts": [
+    "us.aws.cdn.hf.co",
+    "cas-bridge.xethub.hf.co"
+  ],
+  "files": [
+    {
+      "path": "tokenizer.json",
+      "size": 32170510,
+      "sha256": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+      "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer.json"
+    },
+    {
+      "path": "onnx/model_fp16.onnx",
+      "size": 425780,
+      "sha256": "a49e227d7e0e5f4ee606d79879d084264366367bc6318f344ab179e35d4fd6a4",
+      "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_fp16.onnx"
+    },
+    {
+      "path": "onnx/model_fp16.onnx_data",
+      "size": 542085120,
+      "sha256": "b9dbe09415d77c8686ba6e216a244086f4ada1608238c13f2bfaa587ba627207",
+      "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_fp16.onnx_data"
+    },
+    {
+      "path": "onnx/vision_encoder_fp16.onnx",
+      "size": 112253,
+      "sha256": "3e2b6d5648a3ae61b572cc3ec0a23b13ebfda3b63e3c9c343c593636392a879c",
+      "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/vision_encoder_fp16.onnx"
+    },
+    {
+      "path": "onnx/vision_encoder_fp16.onnx_data",
+      "size": 335513088,
+      "sha256": "9f374070808b8b96252f7d04c9c4eae34df60283473fde5a3fbf4d9205495e19",
+      "url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/vision_encoder_fp16.onnx_data"
+    }
+  ]
+}
