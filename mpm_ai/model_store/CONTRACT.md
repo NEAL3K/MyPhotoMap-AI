@@ -113,3 +113,10 @@ folder and removes what this move wrote. `HOME/location.move` lets the next comm
 service start do the same after a power failure. Links and unknown files inside a model's
 folder stop the move, with the entry's name in the error object. Other entries stay
 where they are and set leftover in the result.
+
+Uninstall with models (`removal.py`, called by `windows/maintenance.py`, no CLI command)
+deletes only files whose path, size and hash match an installed manifest, partial downloads
+by path and size, and the store's own markers. Damaged files, revisions that are no longer in
+the catalog, links and other files stay. Folders are removed only when empty. It then
+deletes `token.dpapi`, `device`, `location` and `service.lock` from HOME. When the named
+models folder is gone, nothing in it or in HOME is deleted.
