@@ -1,0 +1,4 @@
+# Install alongside exactly one runtime profile (NumPy, Pillow, ONNX Runtime).
+opencv-python-headless==4.13.0.92
+pyclipper==1.3.0.post6
+PyYAML==6.0.5
