@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from packages import HERE, plain, space, verify
+from packages import HERE, inventory, plain, space, verify
 
 PAYLOAD = HERE.parent
 MARKER = b"MyPhotoMap AI Windows x64 v1\n"
@@ -107,6 +107,9 @@ def maintain(root, action, payload=PAYLOAD):
             for p in plain(components).iterdir():
                 if re.fullmatch(r"(cuda|directml)-[a-f0-9]{16}", p.name):
                     verify(p)
+                    managed.append(p)
+                elif re.fullmatch(r"downloads-(cuda|directml)-[a-f0-9]{16}", p.name):
+                    inventory(p)  # refuses links
                     managed.append(p)
         for p in managed:
             shutil.rmtree(p)

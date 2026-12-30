@@ -182,6 +182,40 @@ class WindowsTests(unittest.TestCase):
                 packages.verify(folder / packages.profile_name("cuda"))
                 self.assertTrue(wheel.exists())
 
+    def test_component_download_resumes_by_wheel(self):
+        folder = self.base / "components"
+        items = {}
+        for name in ("first", "second"):
+            wheel = self.base / f"{name}.whl"
+            with zipfile.ZipFile(wheel, "w") as z:
+                z.writestr(f"{name}/__init__.py", b"")
+            url = f"https://files.pythonhosted.org/packages/{name}.whl"
+            items[name] = {"url": url, "size": wheel.stat().st_size, "sha256": packages.digest(wheel), "group": "cuda"}
+        requests = []
+
+        def fetch(url, timeout):
+            name = url.rsplit("/", 1)[1]
+            requests.append(name)
+            if requests == ["first.whl", "second.whl"]:
+                raise KeyboardInterrupt
+            stream = io.BytesIO((self.base / name).read_bytes())
+            stream.headers = {"Content-Length": str(len(stream.getvalue()))}
+            return stream
+
+        with patch.object(host, "COMPONENTS", folder), patch.dict(packages.LOCK, items, clear=True):
+            with patch("packages.urllib.request.build_opener") as client:
+                client.return_value.open.side_effect = fetch
+                with self.assertRaises(KeyboardInterrupt):
+                    host.component("cuda", True)
+                self.assertEqual([p.name for p in host.downloads("cuda").iterdir()], ["first.whl"])
+                host.component("cuda", True)
+            self.assertEqual(requests, ["first.whl", "second.whl", "second.whl"])
+            packages.verify(folder / packages.profile_name("cuda"))
+            self.assertFalse(host.downloads("cuda").exists())
+
+    def test_unpacked_size_matches_the_lock(self):
+        self.assertIn(packages.profile_name("cuda"), host.UNPACKED)
+
     def test_driver_failure_is_explicit(self):
         (self.payload / "nvidia").mkdir()
         (self.payload / "nvidia/fake.dll").touch()

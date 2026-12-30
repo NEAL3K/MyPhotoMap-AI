@@ -17,6 +17,26 @@ internal static class DesktopApp
     public static readonly string Home = Environment.GetEnvironmentVariable("PHOTOMAP_AI_HOME")
         ?? Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "MyPhotoMap-AI");
 
+    static readonly string DeviceFile = Path.Combine(Home, "device");
+
+    public static bool HasDevice {
+        get { return Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE") != null || File.Exists(DeviceFile); }
+    }
+
+    // The device of the last successful start or component setup. An environment variable wins.
+    public static string Device {
+        get {
+            string value = Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE");
+            if (value != null) return value;
+            try { value = File.ReadAllText(DeviceFile).Trim(); } catch { }
+            return value == "cuda" || value == "directml" ? value : "cpu";
+        }
+        set {
+            Directory.CreateDirectory(Home);
+            File.WriteAllText(DeviceFile, value);
+        }
+    }
+
     public static ProcessStartInfo Python(string folder, params string[] arguments)
     {
         var info = new ProcessStartInfo(Path.Combine(folder, @"runtime\python.exe")) {

@@ -19,13 +19,15 @@ internal static class ModelCli
     }
 
     // Reports progress lines and returns the exit code with the last other line.
-    public static int Run(ProcessStartInfo info, Action<Tray.Progress> report, out string result)
+    public static int Run(ProcessStartInfo info, Action<Tray.Progress> report, out string result,
+        Action<Process> started = null)
     {
         info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
         info.RedirectStandardOutput = true;
         var parser = new JavaScriptSerializer();
         result = null;
         using (var p = Process.Start(info)) {
+            if (started != null) started(p);
             string line;
             while ((line = p.StandardOutput.ReadLine()) != null) {
                 if (!line.StartsWith("{\"downloadedBytes\"")) { result = line; continue; }
@@ -51,81 +53,241 @@ internal static class ModelCli
     }
 }
 
-// Which models to offer, what is left to download and whether it fits.
+// The optional CUDA component. The tray installs the same one. See host.py for the checks.
+internal static class Acceleration
+{
+    public class State {
+        public bool card { get; set; }
+        public bool driver { get; set; }
+        public long bytes { get; set; }
+        public long downloadedBytes { get; set; }
+        public long unpackedBytes { get; set; }
+    }
+
+    static string Name {
+        get {
+            string names = File.ReadAllText(Path.Combine(DesktopApp.Base, @"runtime\profiles.json"));
+            return new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(names)["cuda"];
+        }
+    }
+    public static bool Installed {
+        get { return File.Exists(Path.Combine(DesktopApp.Root, "components", Name, "sources.json")); }
+    }
+    public static bool Interrupted {
+        get { return Directory.Exists(Path.Combine(DesktopApp.Root, "components", "downloads-" + Name)); }
+    }
+
+    // The CUDA row, or null without an NVIDIA card.
+    public static Tray.Manifest Find()
+    {
+        string result;
+        if (ModelCli.Run(DesktopApp.Python(DesktopApp.Base, "host", "status"), item => { }, out result) != 0) return null;
+        var state = new JavaScriptSerializer().Deserialize<State>(result);
+        if (!state.card) return null;
+        bool ready = state.driver && Installed;
+        return new Tray.Manifest { task = "cuda", modelName = "NVIDIA CUDA 13", downloadable = state.driver,
+            requiresAcceptance = true, bytes = state.bytes, unpackedBytes = state.unpackedBytes,
+            downloadedBytes = ready ? state.bytes : state.downloadedBytes, status = ready ? "ready" : "missing" };
+    }
+
+    public static ProcessStartInfo Install()
+    {
+        var info = DesktopApp.Python(DesktopApp.Base, "host", "component", "--accept-license", "--supervised");
+        info.EnvironmentVariables["PHOTOMAP_AI_DEVICE"] = "cuda";
+        info.RedirectStandardInput = true;
+        return info;
+    }
+}
+
+internal enum ModelSet { High, Light, Custom }
+
+// Which models to offer, which set to start with, what is left to download and whether it fits.
 internal sealed class ModelPlan
 {
-    // Scene labels need this search model. MyPhotoMap preselects this text model.
-    static readonly string[] Defaults = { "buffalo_l", "embeddinggemma-2-70-fp16", "PP-OCRv6_medium" };
+    public class Option {
+        public string name, label, note;
+        public bool unlicensed;
+    }
+
+    // Scene labels need the first search model.
+    static readonly Option[] Options = {
+        new Option { name = "embeddinggemma-2-70-fp16", label = "EmbeddingGemma 2", note = "中文、英文都准" },
+        new Option { name = "embeddinggemma-2-70-q8", label = "EmbeddingGemma 2 Q8",
+            note = "一样准，没有显卡也能用，但分析慢；不能筛选场景与物品" },
+        new Option { name = "chinese-clip-b16-rgb", label = "Chinese-CLIP", unlicensed = true,
+            note = "中文准，英文差；不能筛选场景与物品" },
+        new Option { name = "siglip2-b16-224-fp16", label = "SigLIP2 B/16", note = "英文准，中文一般；不能筛选场景与物品" },
+        new Option { name = "PP-OCRv6_medium", label = "PP-OCRv6 medium", note = "找到的字更多" },
+        new Option { name = "PP-OCRv6_small", label = "PP-OCRv6 small", note = "更快" },
+        new Option { name = "PP-OCRv5_server", label = "PP-OCRv5 server", note = "找到的字比 medium 少一些，文件更大" }
+    };
+    static readonly string[] High = { "embeddinggemma-2-70-fp16", "PP-OCRv6_medium" };
+    static readonly string[] Light = { "siglip2-b16-224-fp16", "PP-OCRv6_small" };
+    static readonly string[] Tasks = { "clip", "ocr" };
     const long Reserve = 32 * 1024 * 1024;
-    public readonly List<Tray.Manifest> Models;
-    // Models already installed when the window opens are listed, but not counted.
-    public readonly HashSet<Tray.Manifest> Selected;
 
-    public ModelPlan(Tray.Manifest[] states, params string[] names)
+    readonly Tray.Manifest[] states;
+    readonly Tray.Manifest cuda;
+    readonly Dictionary<string, Tray.Manifest> picks = new Dictionary<string, Tray.Manifest>();
+    readonly HashSet<string> skipped = new HashSet<string>();
+    // What the running download started with. Its total stays put while rows turn into installed ones.
+    List<Tray.Manifest> batch;
+    public ModelSet Set { get; private set; }
+    public readonly ModelSet Recommended;
+
+    // cuda is null without an NVIDIA card, and not downloadable while the driver is too old.
+    public ModelPlan(Tray.Manifest[] states, Tray.Manifest cuda)
     {
-        Models = (names.Length > 0 ? names : Defaults)
-            .Select(name => states.FirstOrDefault(m => m.modelName == name))
-            .Where(m => m != null && (m.downloadable || m.status == "ready")).ToList();
-        Selected = new HashSet<Tray.Manifest>(Models.Where(m => m.status != "ready"));
+        this.states = states.Where(m => m.downloadable || m.status == "ready").ToArray();
+        this.cuda = cuda;
+        Recommended = cuda != null && cuda.downloadable ? ModelSet.High : ModelSet.Light;
+        Choose(Recommended);
+        // Start from what this computer already has, complete or partly downloaded.
+        var existing = Tasks.ToDictionary(task => task, task => {
+            var offered = Offered(task);
+            var ready = offered.Where(m => m.status == "ready").ToList();
+            return ready.Count > 0 ? ready : offered.Where(m => m.downloadedBytes > 0).ToList();
+        });
+        foreach (var set in new[] { Recommended, Recommended == ModelSet.High ? ModelSet.Light : ModelSet.High }) {
+            Choose(set);
+            if (Tasks.All(t => existing[t].Count == 0 || existing[t].Contains(Picked(t)))) return;
+        }
+        Choose(Recommended);
+        foreach (string task in Tasks)
+            if (existing[task].Count > 0 && !existing[task].Contains(Picked(task))) Pick(existing[task][0]);
     }
 
-    public bool Missing { get { return Models.Any(m => m.status != "ready"); } }
-    public bool Interrupted {
-        get { return Models.Any(m => (m.status == "paused" || m.status == "failed") && m.downloadedBytes > 0); }
-    }
-    public List<Tray.Manifest> Pending {
-        get { return Models.Where(m => Selected.Contains(m) && m.status != "ready").ToList(); }
-    }
-    public long Bytes { get { return Selected.Sum(m => m.bytes); } }
-    public long Done { get { return Selected.Sum(m => m.downloadedBytes); } }
-
-    public long Shortage(long free)
+    public static Option Describe(Tray.Manifest model)
     {
-        return Pending.Count == 0 ? 0 : Math.Max(0, Bytes - Done + Reserve - free);
+        return Options.FirstOrDefault(o => o.name == model.modelName) ?? new Option { label = model.modelName };
+    }
+
+    public List<Tray.Manifest> Offered(string task)
+    {
+        return Options.Select(o => states.FirstOrDefault(m => m.modelName == o.name))
+            .Where(m => m != null && m.task == task).ToList();
+    }
+
+    public Tray.Manifest Picked(string task)
+    {
+        Tray.Manifest model;
+        return picks.TryGetValue(task, out model) ? model : null;
+    }
+
+    // High and Light always restore the whole set. Custom keeps the current choice.
+    public void Choose(ModelSet set)
+    {
+        Set = set;
+        if (set == ModelSet.Custom) return;
+        skipped.Clear();
+        foreach (string task in Tasks)
+            picks[task] = Offered(task).FirstOrDefault(m => (set == ModelSet.High ? High : Light).Contains(m.modelName));
+    }
+
+    public void Pick(Tray.Manifest model)
+    {
+        if (Picked(model.task) == model) return;
+        picks[model.task] = model;
+        Set = ModelSet.Custom;
+    }
+
+    public void Select(string task, bool on) { if (on) skipped.Remove(task); else skipped.Add(task); }
+
+    public List<Tray.Manifest> Rows {
+        get {
+            var rows = new List<Tray.Manifest> { states.FirstOrDefault(m => m.modelName == "buffalo_l") };
+            rows.AddRange(Tasks.Select(Picked));
+            if (Set != ModelSet.Light) rows.Add(cuda);
+            return rows.Where(m => m != null).ToList();
+        }
+    }
+
+    public bool Selected(Tray.Manifest model)
+    {
+        return model.status == "ready" || model.downloadable && !skipped.Contains(model.task);
+    }
+
+    public List<Tray.Manifest> Pending { get { return Rows.Where(m => Selected(m) && m.status != "ready").ToList(); } }
+    public bool Interrupted { get { return Pending.Any(m => m.downloadedBytes > 0); } }
+    public long Bytes { get { return (batch ?? Pending).Sum(m => m.bytes); } }
+    public long Done { get { return (batch ?? Pending).Sum(m => m.downloadedBytes); } }
+    public void Begin() { batch = Pending; }
+    public void End() { batch = null; }
+
+    // Models and the component may be on different drives. The component needs its unpacked size as well.
+    public long Shortage(long models, long programs, bool shared)
+    {
+        Func<Tray.Manifest, long> need = m => m.bytes - m.downloadedBytes + m.unpackedBytes;
+        long component = Pending.Where(m => m == cuda).Sum(need);
+        long files = Pending.Where(m => m != cuda).Sum(need);
+        if (shared) { files += component; component = 0; }
+        return (files > 0 ? Math.Max(0, files + Reserve - models) : 0)
+            + (component > 0 ? Math.Max(0, component + Reserve - programs) : 0);
     }
 }
 
 // The last step of setup. Nothing is requested from the network before the user agrees.
 internal sealed class ModelSetup : Form
 {
+    class Row {
+        public string task;
+        public CheckBox box;
+        public Control name;
+        public Label size;
+        public LinkLabel note;
+    }
+
+    static readonly Color Muted = Color.FromArgb(90, 90, 90);
     readonly ModelPlan plan;
-    readonly Dictionary<Tray.Manifest, CheckBox> boxes = new Dictionary<Tray.Manifest, CheckBox>();
-    readonly Dictionary<Tray.Manifest, Label> sizes = new Dictionary<Tray.Manifest, Label>();
+    readonly List<Row> rows = new List<Row>();
+    readonly Dictionary<ModelSet, RadioButton> sets = new Dictionary<ModelSet, RadioButton>();
+    readonly Dictionary<ModelSet, Label> about = new Dictionary<ModelSet, Label>();
     readonly Dictionary<Tray.Manifest, string> failures = new Dictionary<Tray.Manifest, string>();
     readonly HashSet<Tray.Manifest> accepted = new HashSet<Tray.Manifest>();
+    readonly Label line = new Label { BackColor = Color.FromArgb(208, 208, 208) };
+    readonly Label sum = new Label { Text = "合计", TextAlign = ContentAlignment.MiddleLeft };
     readonly Label total = new Label { TextAlign = ContentAlignment.MiddleRight };
-    readonly Label note = new Label { ForeColor = Color.Firebrick };
+    readonly Label problem = new Label { ForeColor = Color.Firebrick };
+    readonly CheckBox startup;
     readonly Button action = new Button { UseVisualStyleBackColor = true };
     readonly Button later = new Button { Text = "以后再说", UseVisualStyleBackColor = true };
     readonly ProgressBar progress = new ProgressBar { Dock = DockStyle.Bottom, Height = 4, Maximum = 1000 };
-    readonly int bottom;
-    Func<long> free = FreeSpace;
+    Func<string, long> free = FreeSpace;
     Tray.Manifest transferring;
-    bool started, pausing, closing;
+    Process component;
+    bool pausing, closing, updating;
 
-    // Null when there is nothing to offer. Outside setup, only an interrupted download returns.
+    // Null when there is nothing to show. Setup always shows this step. Later only an unfinished download does.
     public static ModelPlan Pending(bool setup)
     {
         try {
             string root = Path.Combine(DesktopApp.Home, "models");
-            if (!setup && !(Directory.Exists(root) &&
+            if (!setup && !Acceleration.Interrupted && !(Directory.Exists(root) &&
                 Directory.GetDirectories(root).Any(d => Directory.Exists(Path.Combine(d, "partial"))))) return null;
-            var plan = new ModelPlan(ModelCli.List());
-            return (setup ? plan.Missing : plan.Interrupted) ? plan : null;
+            var plan = new ModelPlan(ModelCli.List(), Acceleration.Find());
+            return setup || plan.Interrupted ? plan : null;
         } catch { return null; } // The tray reports an unreadable model store.
     }
 
-    static long FreeSpace()
+    static string Drive(string path) { return Path.GetPathRoot(Path.GetFullPath(path)).ToUpperInvariant(); }
+
+    static long FreeSpace(string path)
     {
-        try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(DesktopApp.Home))).AvailableFreeSpace; }
+        try { return new DriveInfo(Drive(path)).AvailableFreeSpace; }
         catch { return long.MaxValue; } // The store checks again before writing.
     }
 
-    void Add(Control control, int x, int y, int width, int height)
+    T Add<T>(T control) where T : Control
     {
-        control.SetBounds(x, y, width, height);
         control.TabIndex = Controls.Count;
         Controls.Add(control);
+        return control;
+    }
+
+    static void Open(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch { DesktopApp.Alert(url); }
     }
 
     public ModelSetup(ModelPlan plan)
@@ -133,53 +295,63 @@ internal sealed class ModelSetup : Form
         this.plan = plan;
         SuspendLayout();
         Text = DesktopApp.Title + "  ·  下载模型";
-        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.None; // Arrange scales every position itself.
         Font = new Font("Microsoft YaHei UI", 10);
-        AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        int y = 18;
-        foreach (var item in plan.Models) {
-            var model = item;
-            var box = new CheckBox { Checked = true,
-                Text = model.task == "clip" ? "搜图" : model.task == "ocr" ? "照片文字" : "人物" };
-            var size = new Label { TextAlign = ContentAlignment.MiddleRight };
-            boxes[model] = box;
-            sizes[model] = size;
-            Add(box, 20, y + 2, 92, 28);
-            Add(new Label { Text = model.task == "ocr" ? model.modelName.Replace('_', ' ') : model.modelName,
-                TextAlign = ContentAlignment.MiddleLeft }, 112, y, 214, 28);
-            Add(size, 326, y, 126, 28);
-            y += 28;
-            var terms = Regex.Match(model.license ?? "", @"https://\S+\z");
-            if (model.requiresAcceptance && terms.Success) {
-                var link = new LinkLabel { Text = "仅限非商业研究使用  查看许可", LinkArea = new LinkArea(11, 4) };
-                link.LinkClicked += (s, e) => {
-                    try { Process.Start(new ProcessStartInfo(terms.Value) { UseShellExecute = true }); }
-                    catch { DesktopApp.Alert(terms.Value); }
-                };
-                Add(link, 112, y, 340, 24);
-                y += 24;
-            }
-            y += 8;
-            box.CheckedChanged += (s, e) => {
-                if (box.Checked) plan.Selected.Add(model); else plan.Selected.Remove(model);
-                failures.Remove(model);
+        var small = new Font(Font.FontFamily, 8.5f);
+        foreach (ModelSet item in Enum.GetValues(typeof(ModelSet))) {
+            var set = item;
+            string name = set == ModelSet.High ? "高性能" : set == ModelSet.Light ? "轻量" : "自定义";
+            var radio = sets[set] = Add(new RadioButton { AutoCheck = false,
+                Text = name + (set == plan.Recommended ? "（推荐）" : "") });
+            radio.Click += (s, e) => Choose(set);
+            if (set == ModelSet.Custom) continue;
+            about[set] = Add(new Label { Font = small, ForeColor = Muted, Text = set == ModelSet.High ?
+                "用中文找图更准，适合有 NVIDIA 显卡的电脑" : "分析更快，占内存更少，但找图没有那么准，也不能筛选场景与物品" });
+            about[set].Click += (s, e) => { if (radio.Enabled) Choose(set); };
+        }
+        Add(line);
+        foreach (string item in new[] { "facial-recognition", "clip", "ocr", "cuda" }) {
+            var row = new Row { task = item };
+            string use = item == "clip" ? "搜图" : item == "ocr" ? "照片文字" : item == "cuda" ? "显卡加速" : "人物";
+            row.box = Add(new CheckBox { Text = use });
+            row.box.CheckedChanged += (s, e) => {
+                if (updating) return;
+                plan.Select(row.task, row.box.Checked);
+                failures.Clear();
                 UpdateState();
             };
+            var offered = plan.Offered(item);
+            if (offered.Count > 0) {
+                var list = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = use + "用的模型" };
+                list.Items.AddRange(offered.Select(m => ModelPlan.Describe(m).label).ToArray());
+                list.SelectedIndexChanged += (s, e) => {
+                    if (updating || list.SelectedIndex < 0) return;
+                    plan.Pick(offered[list.SelectedIndex]);
+                    failures.Clear();
+                    UpdateState();
+                };
+                row.name = Add(list);
+            }
+            else row.name = Add(new Label { TextAlign = ContentAlignment.MiddleLeft });
+            row.size = Add(new Label { TextAlign = ContentAlignment.MiddleRight });
+            row.note = Add(new LinkLabel { Font = small, ForeColor = Muted, AutoSize = true });
+            row.note.LinkClicked += (s, e) => Open((string)e.Link.LinkData);
+            rows.Add(row);
         }
-        Add(new Label { Text = "合计", TextAlign = ContentAlignment.MiddleLeft }, 20, y, 106, 28);
-        Add(total, 126, y, 326, 28);
-        y += 44;
-        Add(Tray.StartupBox(() => Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE") ?? "cpu"), 20, y, 250, 28);
-        y += 44;
-        Add(note, 20, y, 432, 66);
-        Add(action, 20, y, 132, 39);
-        Add(later, 164, y, 132, 39);
+        Add(sum);
+        Add(total);
+        startup = Add(Tray.StartupBox(() => DesktopApp.Device));
+        Add(problem);
+        Add(action);
+        Add(later);
         Controls.Add(progress);
-        ClientSize = new Size(472, y + 59);
         action.Click += async (s, e) => {
+            // An earlier component counts as chosen too, unless a device has been picked since.
+            if (transferring == null && !DesktopApp.HasDevice
+                && plan.Rows.Any(m => m.task == "cuda" && m.status == "ready")) UseCuda();
             if (transferring != null) await Pause();
             else if (Finished) Close();
             else await Download();
@@ -193,12 +365,19 @@ internal sealed class ModelSetup : Form
             closing = true;
             if (transferring == null) Close(); else await Pause();
         };
-        ResumeLayout();
-        bottom = action.Top;
         UpdateState();
+        ResumeLayout();
+        ActiveControl = action;
     }
 
-    bool Finished { get { return plan.Selected.Count > 0 && plan.Pending.Count == 0; } }
+    bool Finished { get { return plan.Pending.Count == 0; } }
+
+    void Choose(ModelSet set)
+    {
+        plan.Choose(set);
+        failures.Clear();
+        UpdateState();
+    }
 
     static string Amount(long done, long bytes)
     {
@@ -206,40 +385,135 @@ internal sealed class ModelSetup : Form
             + String.Format("{0:N1} MB", bytes / 1000000.0);
     }
 
+    // The license and NVIDIA terms always show. Model notes only help when choosing one by one.
+    void Describe(LinkLabel label, Tray.Manifest model)
+    {
+        string text = "";
+        var links = new List<KeyValuePair<string, string>>();
+        var option = ModelPlan.Describe(model);
+        if (model.status == "ready") { }
+        else if (model.task == "cuda") {
+            text = model.downloadable ? "NVIDIA 使用条款" : "显卡驱动版本太旧，请先更新";
+            if (model.downloadable) {
+                links.Add(new KeyValuePair<string, string>("CUDA", "https://docs.nvidia.com/cuda/eula/"));
+                links.Add(new KeyValuePair<string, string>("cuDNN", "https://docs.nvidia.com/cudnn/reference/eula/"));
+            }
+            else links.Add(new KeyValuePair<string, string>("下载驱动", "https://www.nvidia.com/drivers/"));
+        }
+        else if (model.task == "facial-recognition") {
+            text = "仅限非商业研究使用";
+            var terms = Regex.Match(model.license ?? "", @"https://\S+\z");
+            if (terms.Success) links.Add(new KeyValuePair<string, string>("查看许可", terms.Value));
+        }
+        else {
+            if (plan.Set == ModelSet.Custom) text = option.note ?? "";
+            if (option.unlicensed) {
+                text += (text.Length > 0 ? "\r\n" : "") + "发布者没有写明模型文件的许可";
+                links.Add(new KeyValuePair<string, string>("查看来源", model.source));
+            }
+        }
+        label.Links.Clear();
+        var areas = new List<LinkLabel.Link>();
+        foreach (var link in links) {
+            text += "  ";
+            areas.Add(new LinkLabel.Link(text.Length, link.Key.Length, link.Value));
+            text += link.Key;
+        }
+        label.Text = text;
+        label.LinkArea = new LinkArea(0, 0);
+        foreach (var area in areas) label.Links.Add(area);
+        label.Visible = text.Length > 0;
+    }
+
     void UpdateState()
     {
+        updating = true;
+        SuspendLayout();
         bool busy = transferring != null;
-        foreach (var model in plan.Models) {
+        foreach (var item in sets) {
+            item.Value.Checked = item.Key == plan.Set;
+            item.Value.Enabled = !busy;
+        }
+        var shown = plan.Rows;
+        foreach (var row in rows) {
+            var model = shown.FirstOrDefault(m => m.task == row.task);
+            row.box.Visible = row.name.Visible = row.size.Visible = model != null;
+            if (model == null) { row.note.Visible = false; continue; }
             bool ready = model.status == "ready";
-            boxes[model].Enabled = !busy && !ready;
-            sizes[model].Text = ready ? "已就绪" :
-                model == transferring && model.downloadedBytes >= model.bytes ? "正在校验" :
+            row.box.Checked = plan.Selected(model);
+            row.box.Enabled = !busy && !ready && model.downloadable;
+            var list = row.name as ComboBox;
+            if (list != null) {
+                list.SelectedIndex = plan.Offered(row.task).IndexOf(model);
+                list.Enabled = !busy;
+            }
+            else row.name.Text = model.modelName;
+            row.size.Text = ready ? "已安装" : !model.downloadable ? "" :
+                model == transferring && model.downloadedBytes >= model.bytes ? (component != null ? "正在安装" : "正在校验") :
                 Amount(model.downloadedBytes, model.bytes);
+            Describe(row.note, model);
         }
         var pending = plan.Pending;
         total.Text = Amount(plan.Done, plan.Bytes);
-        progress.Visible = busy || plan.Done > 0 && pending.Count > 0;
+        progress.Visible = busy || plan.Done > 0;
         progress.Value = plan.Bytes == 0 ? 0 : (int)Math.Min(1000, 1000.0 * plan.Done / plan.Bytes);
-        long shortage = busy ? 0 : plan.Shortage(free());
+        long shortage = busy ? 0 : plan.Shortage(free(DesktopApp.Home), free(DesktopApp.Root),
+            Drive(DesktopApp.Home) == Drive(DesktopApp.Root));
         var reasons = failures.Values.Distinct().ToList();
-        string text = shortage > 0 ? String.Format("空间不足，还差 {0:N1} MB。", Math.Ceiling(shortage / 100000.0) / 10) :
+        problem.Text = shortage > 0 ? String.Format("空间不足，还差 {0:N1} MB。", Math.Ceiling(shortage / 100000.0) / 10) :
             reasons.Count == 1 ? reasons[0] :
-            String.Join("\r\n", failures.Select(f => boxes[f.Key].Text + "：" + f.Value));
-        // The window only grows while there is something to say.
-        int lines = text.Length == 0 ? 0 : text.Split('\n').Length;
-        int height = lines == 0 ? 0 : lines * Font.Height + Font.Height / 2;
-        note.Text = text;
-        note.Visible = lines > 0;
-        note.Height = height;
-        int margin = ClientSize.Height - action.Bottom;
-        action.Top = later.Top = bottom + height;
-        ClientSize = new Size(ClientSize.Width, action.Bottom + margin);
+            String.Join("\r\n", failures.Select(f => rows.First(r => r.task == f.Key.task).box.Text + "：" + f.Value));
         // Agreement covers the models selected at that moment, not one added later.
-        bool agreed = started && pending.All(m => !m.requiresAcceptance || accepted.Contains(m));
-        action.Text = busy ? "暂停" : Finished ? "完成" : !agreed ? "同意并下载" :
+        action.Text = busy ? "暂停" : Finished ? "完成" : !pending.All(accepted.Contains) ? "同意并下载" :
             failures.Count > 0 ? "重试" : "继续下载";
-        action.Enabled = busy ? !pausing : Finished || pending.Count > 0 && shortage == 0;
-        later.Visible = !Finished;
+        action.Enabled = !pausing && (busy || Finished || shortage == 0);
+        later.Visible = !Finished || busy;
+        Arrange();
+        ResumeLayout();
+        updating = false;
+    }
+
+    // Positions in 96 dpi pixels. Rows without a note stay compact, and the window fits what is shown.
+    void Arrange()
+    {
+        Func<int, int> u = n => (int)Math.Round(n * DeviceDpi / 96.0);
+        const int left = 21, text = 125, right = 483;
+        Action<Control, int, int, int, int> place = (c, x, top, width, height) =>
+            c.SetBounds(u(x), u(top), u(width), u(height));
+        int y = 16;
+        foreach (var set in sets.Keys) {
+            place(sets[set], left, y, 200, 20);
+            y += 20;
+            if (about.ContainsKey(set)) { place(about[set], left + 16, y, right - left - 16, 18); y += 18; }
+            y += 9;
+        }
+        y += 4;
+        place(line, left, y, right - left, 1);
+        y += 12;
+        foreach (var row in rows.Where(r => plan.Rows.Any(m => m.task == r.task))) {
+            place(row.box, left, y + 5, text - left - 4, 24);
+            place(row.name, text, y + (row.name is ComboBox ? 1 : 0), 220, 29);
+            place(row.size, right - 134, y, 134, 29);
+            y += 30;
+            if (row.note.Text.Length == 0) continue;
+            row.note.MaximumSize = new Size(u(right - text), 0);
+            row.note.Location = new Point(u(text), u(y));
+            y += (int)Math.Ceiling(row.note.PreferredHeight * 96.0 / DeviceDpi) + 6;
+        }
+        place(sum, left - 2, y + 4, 100, 28);
+        place(total, text, y + 2, right - text, 28);
+        y += 41;
+        place(startup, left, y, 250, 22);
+        y += 36;
+        problem.Visible = problem.Text.Length > 0;
+        if (problem.Visible) {
+            int lines = problem.Text.Split('\n').Length;
+            place(problem, left, y - 4, right - left, lines * 19);
+            y += lines * 19 + 6;
+        }
+        place(action, left, y, 139, 37);
+        place(later, left + 153, y, 139, 37);
+        ClientSize = new Size(u(right + left), u(y + 57));
     }
 
     internal static string Failure(string line)
@@ -258,39 +532,57 @@ internal sealed class ModelSetup : Form
         }
     }
 
+    ProcessStartInfo Command(Tray.Manifest model)
+    {
+        if (model.task == "cuda") return Acceleration.Install();
+        var args = new List<string> { "download", model.task, model.modelName };
+        if (model.requiresAcceptance) args.Add("--accept-license");
+        return ModelCli.Command(args.ToArray());
+    }
+
     async Task Download()
     {
         var queue = plan.Pending;
         accepted.UnionWith(queue);
         failures.Clear();
-        started = true;
-        pausing = false;
+        plan.Begin();
         foreach (var model in queue) {
             transferring = model;
             UpdateState();
-            var args = new List<string> { "download", model.task, model.modelName };
-            if (model.requiresAcceptance) args.Add("--accept-license");
             string result = null;
             int code;
+            bool cuda = model.task == "cuda";
             try {
-                code = await Task.Run(() => ModelCli.Run(ModelCli.Command(args.ToArray()), item =>
-                    Invoke(new Action(() => { model.downloadedBytes = item.downloadedBytes; UpdateState(); })), out result));
+                code = await Task.Run(() => ModelCli.Run(Command(model), item =>
+                    Invoke(new Action(() => { model.downloadedBytes = item.downloadedBytes; UpdateState(); })), out result,
+                    p => { if (cuda) component = p; }));
             } catch { code = 2; }
+            component = null;
             if (IsDisposed) return;
             try {
-                var states = await Task.Run(() => ModelCli.List());
+                var states = await Task.Run(() => cuda ? new[] { Acceleration.Find() } : ModelCli.List());
                 model.UpdateFrom(states.First(m => m.task == model.task && m.modelName == model.modelName));
             } catch {
                 model.status = code == 0 ? "ready" : "failed";
             }
             if (IsDisposed) return;
+            if (cuda && model.status == "ready") UseCuda();
             if (pausing) break;
-            if (model.status != "ready") failures[model] = Failure(result);
-            if ((result ?? "").Contains("disk_full")) break;
+            bool full = code == 28 || (result ?? "").Contains("disk_full");
+            if (model.status != "ready") failures[model] = full ? "磁盘空间不足。" : Failure(result);
+            if (full) break;
         }
         transferring = null;
-        pausing = false;
+        plan.End();
         if (closing) Close(); else UpdateState();
+    }
+
+    static void UseCuda()
+    {
+        try {
+            DesktopApp.Device = "cuda";
+            if (Shortcut.Exists(Shortcut.Startup)) Shortcut.CreateStartup("cuda");
+        } catch { } // The tray still offers the device.
     }
 
     async Task Pause()
@@ -300,8 +592,16 @@ internal sealed class ModelSetup : Form
         UpdateState();
         // A request before the store takes its lock is ignored, so repeat it until the transfer stops.
         while (transferring != null && !IsDisposed) {
-            try { await Task.Run(() => ModelCli.Cancel(transferring)); } catch { }
+            var model = transferring;
+            var running = component;
+            try {
+                if (model.task != "cuda") await Task.Run(() => ModelCli.Cancel(model));
+                else if (running != null) running.StandardInput.Close(); // host.py stops and cleans up.
+            } catch { }
             await Task.Delay(300);
         }
+        // Only now can a new download start. A late request would stop that one too.
+        pausing = false;
+        if (!IsDisposed) UpdateState();
     }
 }

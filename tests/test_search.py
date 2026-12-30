@@ -29,7 +29,7 @@ def test_discovery_is_lightweight() -> None:
         [
             sys.executable,
             "-c",
-            "import sys; from mpm_ai.adapters.search import adapters; assert len(list(adapters())) == 4; "
+            "import sys; from mpm_ai.adapters.search import adapters; assert len(list(adapters())) == 5; "
             "assert not {'numpy','onnx','onnxruntime','tokenizers'}.intersection(sys.modules)",
         ],
         check=True,
@@ -46,11 +46,11 @@ def test_pinned_pair(name: str) -> None:
     assert spec.dimension == (512 if name.startswith("chinese") else 768)
     assert set(spec.devices) == {"cpu", "cuda", "directml"}
     gemma_model = name.startswith("embeddinggemma")
-    assert data["requiresAcceptance"] is not gemma_model
+    assert data["requiresAcceptance"] is (name in ("siglip2-b16-224", "chinese-clip-b16-rgb"))
     files = data["files"]
     for entry in files:
         assert entry["size"] > 0 and re.fullmatch("[a-f0-9]{64}", entry["sha256"])
-        if gemma_model:
+        if name != "siglip2-b16-224":
             assert entry["url"] == data["source"].replace("/tree/", "/resolve/") + "/" + entry["path"]
         else:
             assert "url" not in entry
@@ -122,15 +122,15 @@ def test_gemma_patch_order_padding_and_rgb(size: tuple[int, int], tokens: int) -
     assert pos[: used * 9].tolist() == [[i % cols, i // cols] for i in range(used * 9)]
 
 
-@pytest.mark.parametrize("name", ["siglip2-b16-224", "chinese-clip-b16-rgb"])
+@pytest.mark.parametrize("name", ["siglip2-b16-224", "siglip2-b16-224-fp16", "chinese-clip-b16-rgb"])
 def test_rgb_and_token_limits(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = Capture()
     model = MODELS[name].load(Path("."), runtime)
-    siglip = name.startswith("siglip")
+    siglip, community = name.startswith("siglip"), name.endswith("fp16")
 
     def encode(self: SearchModel, text: str, filename: str = "tokenizer.json") -> list[int]:
         if siglip:
-            assert (text, filename) == ("a cat", "textual/tokenizer.json")
+            assert (text, filename) == ("a cat", "tokenizer.json" if community else "textual/tokenizer.json")
             return [99] * 70 + [1]
         assert text == "  A   Cat! "
         return [101] + [42] * 512 + [102]
@@ -139,7 +139,11 @@ def test_rgb_and_token_limits(name: str, monkeypatch: pytest.MonkeyPatch) -> Non
     model.predict(Image.new("RGB", (3, 8), "red"), IMAGE)
     model.predict("  A   Cat! ", TEXT)
     image, text = runtime.feeds
-    if siglip:
+    if community:
+        assert image["pixel_values"].shape == (1, 3, 224, 224)
+        assert image["pixel_values"][0, :, 0, 0].tolist() == [1, -1, -1]
+        assert text["input_ids"].tolist() == [[99] * 63 + [1]]
+    elif siglip:
         assert image["image"][0, 0, 0].tolist() == [255, 0, 0]
         assert text["text"].tolist() == [[99] * 63 + [1]]
     else:

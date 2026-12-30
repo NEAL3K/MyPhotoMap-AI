@@ -56,6 +56,7 @@ internal sealed class Tray : Form
         public bool downloadable { get; set; }
         public long bytes { get; set; }
         public long downloadedBytes { get; set; }
+        public long unpackedBytes { get; set; }
         public Asset[] files { get; set; }
         // Optional CLI display data. An unfamiliar shape must not break status updates.
         public object sources { get; set; }
@@ -175,8 +176,10 @@ internal sealed class Tray : Form
         Add(status, 20, 14, 250);
         Add(toggle, 286, 14, 110);
         device.Items.AddRange(new[] { "CPU", "DirectML", "NVIDIA CUDA" });
-        device.SelectedIndex = Array.IndexOf(devices, Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE") ?? "cpu");
+        device.SelectedIndex = Array.IndexOf(devices, demo ? "cpu" : DesktopApp.Device);
         if (device.SelectedIndex < 0) throw new InvalidOperationException();
+        // A remembered device may have lost its component. An explicit choice stays.
+        if (!Installed && Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE") == null) device.SelectedIndex = 0;
         Add(device, 20, 70, compact ? 146 : 250);
         Add(setup, compact ? 174 : 286, 66, 110);
         Add(models, 20, 126, 250);
@@ -407,7 +410,10 @@ internal sealed class Tray : Form
                     }
                 }
                 if (!running) throw new InvalidOperationException();
-                try { if (startup.Checked) Shortcut.CreateStartup(Device); } catch { }
+                try {
+                    if (!smoke) DesktopApp.Device = Device;
+                    if (startup.Checked) Shortcut.CreateStartup(Device);
+                } catch { }
             }
         } catch (SocketException) {
             Stop();

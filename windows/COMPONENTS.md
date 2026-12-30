@@ -71,7 +71,9 @@ proxies or redirects. For model and optional component management it also runs t
 bundled CLIs as local child processes without the token variable: model list, download,
 pause, and import of the selected manifest identity from a chosen folder, and component
 installation after explicit confirmation. No component or model is acquired on launch.
-After an install, the tray program offers the models that are still missing and only
-downloads the ones the user agrees to. Setup adds a Start menu shortcut. The optional
+After an install, the tray program offers a set of models and, with an NVIDIA card, the
+CUDA component. It only downloads what the user agrees to. Interrupted component archives
+stay in `components/downloads-<device>-<lock digest>` until the component is installed.
+The last device that worked is remembered in the `device` file of the data folder. Setup adds a Start menu shortcut. The optional
 startup shortcut is off by default and removed on rollback and uninstall.
 The Chinese user guide is docs/windows.md in the source repository.
