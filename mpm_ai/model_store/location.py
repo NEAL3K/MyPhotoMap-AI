@@ -9,6 +9,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -45,13 +46,27 @@ def open_home(home: Path) -> Store:
     return Store(root, catalog(), chosen=chosen)
 
 
+def _patiently(operation: Callable[[], object], attempts: int = 40) -> None:
+    # Antivirus, the window reading the setting or a service that is just ending may hold a file for a moment.
+    for _ in range(attempts):
+        try:
+            operation()
+            return
+        except PermissionError:
+            time.sleep(0.25)
+    operation()
+
+
 def _write(path: Path, text: str) -> None:
     # The replacement is the commit point of a move. It must never leave half a file.
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
         tmp.write(text)
         tmp.flush()
         os.fsync(tmp.fileno())
-    os.replace(tmp.name, path)
+    try:
+        _patiently(lambda: os.replace(tmp.name, path))
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -142,17 +157,6 @@ def _inspect_model(base: Path, manifest: Manifest) -> None:
                     raise Unknown("unsafe_path", entry) from None
 
 
-def _rename(source: Path, target: Path) -> None:
-    # Antivirus may hold recently written files for a moment, which denies the rename.
-    for _ in range(40):
-        try:
-            source.rename(target)
-            return
-        except PermissionError:
-            time.sleep(0.25)
-    source.rename(target)
-
-
 def _one_drive(a: Path, b: Path) -> bool:
     return a.stat().st_dev == b.stat().st_dev
 
@@ -180,9 +184,9 @@ def _undo(journal: dict[str, Any]) -> None:
         if dst.manifest.key not in journal["models"]:
             continue
         if not journal["rename"]:
-            _discard(dst)
+            _patiently(partial(_discard, dst), 8)
         elif directory(dst.live) and not directory(src.live):
-            _rename(dst.live, src.live)
+            _patiently(partial(dst.live.rename, src.live))
     for folder in reversed(journal["created"]):
         _rmdir(Path(folder))
 
@@ -196,7 +200,7 @@ def _finish(home: Path, source: Path, target: Path) -> bool:
     _inspect(source, catalog())
     for src, dst in _pairs(source, target):
         if dst.ready() or not src.ready():
-            _discard(src)
+            _patiently(partial(_discard, src), 8)
     _rmdir(source)
     if source.parent.name.lower() == FOLDER.lower() and not _same(source.parent, home):
         _rmdir(source.parent)
@@ -230,7 +234,7 @@ def settle(home: Path) -> None:
 
 def _commit(home: Path, target: Path) -> None:
     if _same(target, home / "models"):
-        (home / LOCATION).unlink(missing_ok=True)
+        _patiently(partial((home / LOCATION).unlink, missing_ok=True))
     else:
         _write(home / LOCATION, str(target))
 
@@ -267,7 +271,8 @@ def relocate(
             return False
         _move(home, source, target, available, progress, cancelled)
         _settle(home)
-        return available and directory(source) and any(source.iterdir())
+        waiting = (home / JOURNAL).exists()  # our own old files, removed next time
+        return available and not waiting and directory(source) and any(source.iterdir())
 
 
 def _move(
@@ -335,7 +340,7 @@ def _move(
                     report(0, size)
                     directory(dst.base, create=True, private=False)
                     dst.clear_installed()
-                    _rename(src.live, dst.live)
+                    _patiently(partial(src.live.rename, dst.live))
                     if not dst.ready():
                         dst.approve(dst.verify(cancelled))
                 else:

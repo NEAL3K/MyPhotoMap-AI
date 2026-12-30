@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 internal static class DesktopApp
@@ -44,8 +45,19 @@ internal static class DesktopApp
     public static string Models {
         get {
             if (!File.Exists(LocationFile)) return Path.Combine(Home, "models");
-            try { return File.ReadAllText(LocationFile).Trim(); }
-            catch { return ""; } // Counts as missing. Never fall back to the default folder.
+            for (int n = 0; ; n++) {
+                try {
+                    // Sharing everything, so that reading never blocks a move that replaces the file.
+                    using (var file = new FileStream(LocationFile, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(file)) return reader.ReadToEnd().Trim();
+                }
+                catch (FileNotFoundException) { return Path.Combine(Home, "models"); }
+                catch {
+                    if (n == 4) return ""; // Counts as missing. Never fall back to the default folder.
+                    Thread.Sleep(50);
+                }
+            }
         }
     }
 

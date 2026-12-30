@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from threading import Timer
 from typing import Any
 from unittest.mock import Mock
 
@@ -244,3 +245,19 @@ def test_refused_folders(home: Path, chosen: Path, tmp_path: Path, monkeypatch: 
     with instance_lock(home), pytest.raises(StoreError, match="service_running"):
         relocate(home, chosen)
     assert listing(chosen) == set() and ready(home) == ["one"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing rules")
+def test_a_file_in_use_delays_the_move(home: Path, chosen: Path, tmp_path: Path, same_drive: bool) -> None:
+    item = install(home, tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    relocate(home, other)
+    model = next((other / "MyPhotoMap-AI" / "models").rglob("rec.onnx"))
+    # The window may be reading the setting, and a service that is ending may still have a model open.
+    held = [(home / "location").open("rb"), model.open("rb")]
+    for file in held:
+        Timer(0.6, file.close).start()
+    assert not relocate(home, chosen)
+    assert ready(home) == [item.manifest.model_name] and not list(other.iterdir())
+    assert listing(home) == {"token.dpapi", "service.lock", "location"}
