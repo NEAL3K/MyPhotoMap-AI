@@ -282,7 +282,7 @@ internal sealed class ModelSetup : Form
     readonly Label total = new Label { TextAlign = ContentAlignment.MiddleRight };
     readonly Label problem = new Label { ForeColor = Color.Firebrick };
     readonly CheckBox startup;
-    readonly Label place = new Label { Text = "存放位置", TextAlign = ContentAlignment.MiddleLeft };
+    readonly Label place = new Label { Text = "模型存放位置", TextAlign = ContentAlignment.MiddleLeft };
     readonly Label path = new Label { UseMnemonic = false };
     readonly Label space = new Label { ForeColor = Muted };
     readonly LinkLabel change = new LinkLabel { Text = "更改…", TextAlign = ContentAlignment.MiddleRight };
@@ -364,7 +364,7 @@ internal sealed class ModelSetup : Form
         Add(line);
         foreach (string item in new[] { "facial-recognition", "clip", "ocr", "cuda" }) {
             var row = new Row { task = item };
-            string use = item == "clip" ? "搜图" : item == "ocr" ? "照片文字" : item == "cuda" ? "显卡加速" : "人物";
+            string use = item == "clip" ? "搜图" : item == "ocr" ? "文本识别" : item == "cuda" ? "显卡加速" : "人物识别";
             row.box = Add(new CheckBox { Text = use });
             row.box.CheckedChanged += (s, e) => {
                 if (updating) return;
@@ -397,7 +397,7 @@ internal sealed class ModelSetup : Form
         path.Font = new Font(Font.FontFamily, 8); // Fits the default path.
         Add(path);
         Add(space);
-        change.AccessibleName = "更改存放位置";
+        change.AccessibleName = "更改模型存放位置";
         change.LinkClicked += async (s, e) => await ChangeLocation();
         Add(change);
         startup = Add(Tray.StartupBox(() => DesktopApp.Device));
@@ -749,7 +749,7 @@ internal sealed class ModelSetup : Form
                 model.status = code == 0 ? "ready" : "failed";
             }
             if (IsDisposed) return;
-            if (cuda && model.status == "ready") UseCuda();
+            if (cuda && model.status == "ready") { UseCuda(); await Task.Run(() => Registration.UpdateSize()); }
             if (pausing) break;
             bool full = code == 28 || (result ?? "").Contains("disk_full");
             if (model.status != "ready") failures[model] = full ? "磁盘空间不足。" : Failure(result);

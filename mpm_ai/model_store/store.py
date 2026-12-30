@@ -9,9 +9,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from http.client import HTTPResponse
 from pathlib import Path
-from typing import Any, BinaryIO
-
-from mpm_ai.contracts import ModelSpec
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from . import network
 from .filesystem import (
@@ -24,6 +22,9 @@ from .filesystem import (
     write_marker,
 )
 from .manifest import File, Manifest, StoreError
+
+if TYPE_CHECKING:
+    from mpm_ai.contracts import ModelSpec  # The uninstaller runs this package without the image library.
 
 Progress = Callable[[int, int], None]
 CHUNK = 1024 * 1024
@@ -393,13 +394,13 @@ class Store:
             raise StoreError("unknown_model")
         return item
 
-    def ready(self, spec: ModelSpec) -> bool:
+    def ready(self, spec: "ModelSpec") -> bool:
         try:
             return self.find(spec.task, spec.model_name, spec.revision).ready()
         except StoreError:
             return False
 
-    def resolve(self, spec: ModelSpec) -> Path:
+    def resolve(self, spec: "ModelSpec") -> Path:
         try:
             return self.find(spec.task, spec.model_name, spec.revision).resolve()
         except StoreError:

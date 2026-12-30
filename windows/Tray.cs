@@ -129,7 +129,7 @@ internal sealed class Tray : Form
             }
         }
         public override string ToString() {
-            string use = task == "clip" ? "搜图" : task == "ocr" ? "文字" : "人物";
+            string use = task == "clip" ? "搜图" : task == "ocr" ? "文本识别" : "人物识别";
             string label = task == "ocr" ? modelName.Replace('_', ' ') : modelName;
             return use + " · " + label;
         }
@@ -551,6 +551,7 @@ internal sealed class Tray : Form
             }
         }
         await RunOperation("正在安装组件…", "安装失败。请检查网络或文件版本后重试。", Command(args.ToArray()));
+        await Task.Run(() => Registration.UpdateSize());
     }
 
     async Task Pause()
@@ -631,15 +632,12 @@ internal sealed class Tray : Form
         Application.Run(form);
     }
 
-    [DllImport("user32.dll")]
-    static extern bool AllowSetForegroundWindow(int process);
-
-    static bool Wake(string name)
+    // The uninstaller has already asked. Anything still running stops here.
+    static void Terminate()
     {
-        EventWaitHandle running;
-        if (!EventWaitHandle.TryOpenExisting(name, out running)) return false;
-        AllowSetForegroundWindow(-1);
-        using (running) return running.Set();
+        var tray = active as Tray;
+        if (tray != null) { tray.tray.Visible = false; tray.Stop(); }
+        Environment.Exit(0);
     }
 
     [STAThread]
@@ -650,32 +648,28 @@ internal sealed class Tray : Form
         bool demo = has("--preview"), test = has("--smoke"), background = has("--background");
         string device = args.FirstOrDefault(a => Regex.IsMatch(a, @"\A--device=(cpu|directml|cuda)\z"));
         if (device != null) Environment.SetEnvironmentVariable("PHOTOMAP_AI_DEVICE", device.Substring(9));
-        // Opening the Start menu shortcut again brings back the window that is already running.
-        string name = @"Local\MyPhotoMap-AI-" + DesktopApp.Root.ToLowerInvariant().GetHashCode().ToString("x8");
         try {
             FileStream guard = null;
             try {
                 if (!demo) guard = File.Open(Path.Combine(DesktopApp.Root, ".installation"),
                     FileMode.Open, FileAccess.Read, FileShare.None);
             } catch (IOException) {
-                if (!test && Wake(name)) return 0;
+                // Opening the Start menu shortcut again brings back the window that is already running.
+                if (!test && Signal.Set()) return 0;
                 throw;
             }
             using (guard)
-            using (var wake = demo || test ? new AutoResetEvent(false) :
-                (WaitHandle)new EventWaitHandle(false, EventResetMode.AutoReset, name)) {
-                ThreadPool.RegisterWaitForSingleObject(wake, (s, timeout) => {
-                    var form = active;
-                    var tray = form as Tray;
-                    try {
-                        form.BeginInvoke(new Action(() => {
-                            if (tray != null) { tray.Restore(); return; }
-                            form.Show();
-                            form.WindowState = FormWindowState.Normal;
-                            form.Activate();
-                        }));
-                    } catch { } // Between two windows or closing.
-                }, null, Timeout.Infinite, false);
+            using (demo || test ? null : Signal.Listen("", () => {
+                var form = active;
+                var tray = form as Tray;
+                form.BeginInvoke(new Action(() => {
+                    if (tray != null) { tray.Restore(); return; }
+                    form.Show();
+                    form.WindowState = FormWindowState.Normal;
+                    form.Activate();
+                }));
+            }))
+            using (demo || test ? null : Signal.Listen("-quit", () => active.BeginInvoke(new Action(Terminate)))) {
                 if (!demo && !test && !background) {
                     var models = ModelSetup.Pending(has("--setup"));
                     if (models != null) Run(new ModelSetup(models));

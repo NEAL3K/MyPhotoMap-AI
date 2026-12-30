@@ -32,8 +32,8 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
 * The build-only [Roslyn compiler](https://www.nuget.org/packages/Microsoft.Net.Compilers.Toolset/4.14.0)
   targets Windows .NET Framework 4.8. packages.py pins the compiler and CPython archives.
   `../build-source/windows/build.py` records compiler arguments. Setup.exe and
-  MyPhotoMap AI.exe use the adjacent Setup.cs and Tray.cs with Models.cs respectively,
-  both with Windows.cs. The kit retains service code, packaging helpers and build inputs for
+  MyPhotoMap AI.exe use the adjacent Setup.cs with Uninstall.cs and Tray.cs with Models.cs
+  respectively, both with Windows.cs and icon.ico. The kit retains service code, packaging helpers and build inputs for
   review. That excerpt cannot rebuild the kit by itself: build.py also needs
   windows/packages.py and the Git checkout of the recorded revision. Before delivery verify the full source tree at `../revision.txt`, changes,
   interface definitions, build and installation steps, source access and signing.
@@ -75,7 +75,11 @@ After an install, the tray program offers a set of models and, with an NVIDIA ca
 CUDA component. It only downloads what the user agrees to. Interrupted component archives
 stay in `components/downloads-<device>-<lock digest>` until the component is installed.
 The last device that worked is remembered in the `device` file of the data folder, a chosen
-models folder in `location`. The component stays in the install root. Uninstall keeps the
-models wherever they are. Setup adds a Start menu shortcut. The optional
+models folder in `location`. The component stays in the install root. Setup adds a
+Start menu shortcut and a per-user entry in Windows settings. That entry starts
+`uninstall/Uninstall.exe` in the install root, a copy of Setup.exe with the Python runtime and
+the model store but no inference packages. It continues from a temporary copy that deletes
+itself. The uninstall window deletes the models and the data folder's settings unless the user
+unticks that. Only files that match a manifest are deleted, folders only when empty. The optional
 startup shortcut is off by default and removed on rollback and uninstall.
 The Chinese user guide is docs/windows.md in the source repository.

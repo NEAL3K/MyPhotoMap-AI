@@ -26,6 +26,10 @@ class WindowsTests(unittest.TestCase):
         self.payload = self.base / "kit"
         self.payload.mkdir()
         (self.payload / "file").write_text("v1")
+        for name in ("python.exe", "lib/large.py"):
+            (self.payload / "runtime" / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.payload / "runtime" / name).write_text(name)
+        (self.base / "Setup.exe").write_text("setup")
         packages.seal(self.payload)
         env = patch.dict(os.environ, LOCALAPPDATA=tmp.name, PHOTOMAP_AI_HOME=str(self.base / "settings"))
         env.start()
@@ -143,6 +147,44 @@ class WindowsTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             maintenance.maintain(self.root, "uninstall")
         self.assertEqual(protected.read_text(), "keep")
+
+    @patch("maintenance.probe")
+    def test_uninstall_keeps_the_models_unless_asked(self, probe):
+        home, chosen = self.base / "settings", self.base / "drive/MyPhotoMap-AI/models"
+        for path in (home / "location", home / "token.dpapi", chosen / "model/weights.onnx"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(str(chosen))
+        before = {p: p.read_bytes() for p in self.base.rglob("*") if p.is_file()}
+        maintenance.maintain(self.root, "install", self.payload)
+        self.assertEqual(maintenance.maintain(self.root, "uninstall"), [])
+        self.assertEqual({p: p.read_bytes() for p in self.base.rglob("*") if p.is_file()}, before)
+        self.assertFalse(self.root.exists())
+
+        maintenance.maintain(self.root, "install", self.payload)
+        self.assertEqual(maintenance.maintain(self.root, "uninstall", models=True), [chosen])
+        self.assertTrue((chosen / "model/weights.onnx").exists())  # not in any manifest
+        self.assertFalse(home.exists() or self.root.exists())
+
+    @patch("maintenance.probe")
+    def test_uninstall_checks_first_and_goes_on_after_a_failure(self, probe):
+        maintenance.maintain(self.root, "install", self.payload)
+        maintenance.maintain(self.root, "install", self.payload)
+        self.assertFalse((self.root / "uninstall/files/runtime/lib").exists())
+        extra = self.root / "previous/mine.txt"
+        extra.write_text("mine")
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and p.name != ".installation"}
+        with self.assertRaises(packages.Stranger) as error:
+            maintenance.maintain(self.root, "uninstall")
+        self.assertEqual(error.exception.path, extra)
+        after = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and p.name != ".installation"}
+        self.assertEqual(after, before)
+        extra.unlink()
+        with patch("packages.time.sleep"), (self.root / "current/runtime/lib/large.py").open("rb"):
+            with self.assertRaises(PermissionError):
+                maintenance.maintain(self.root, "uninstall")
+        self.assertTrue((self.root / "uninstall/Uninstall.exe").exists())
+        maintenance.maintain(self.root, "uninstall")
+        self.assertFalse(self.root.exists())
 
     @patch("packages.urllib.request.build_opener")
     def test_offline_interruption_and_retry(self, client):
