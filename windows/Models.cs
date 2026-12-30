@@ -393,7 +393,8 @@ internal sealed class ModelSetup : Form
         Add(sum);
         Add(total);
         Add(place);
-        path.Font = space.Font = small;
+        space.Font = small;
+        path.Font = new Font(Font.FontFamily, 8); // Fits the default path.
         Add(path);
         Add(space);
         change.AccessibleName = "更改存放位置";
