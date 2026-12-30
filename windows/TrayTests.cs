@@ -1,6 +1,7 @@
-// Compile with Windows.cs and Tray.cs, /main:TrayTests /codepage:65001 /r:System.Web.Extensions.dll.
+// Compile with Windows.cs, Tray.cs and Models.cs, /main:TrayTests /codepage:65001 /r:System.Web.Extensions.dll.
 // Uses only in-memory manifests and CLI responses. Never starts a transfer or accepts terms.
 using System;
+using System.Linq;
 using System.Web.Script.Serialization;
 
 internal static class TrayTests
@@ -19,7 +20,7 @@ internal static class TrayTests
     {
         string field = sources == null ? "" : ",\"sources\":" + sources;
         return new JavaScriptSerializer().Deserialize<Tray.Catalog>(
-            "{\"models\":[{\"status\":\"paused\",\"license\":\"ignored\",\"source\":\"ignored\"" + field + "}]}").models[0];
+            "{\"models\":[{\"status\":\"paused\",\"downloadable\":true,\"license\":\"ignored\",\"source\":\"ignored\"" + field + "}]}").models[0];
     }
 
     static void CheckImportFailures()
@@ -48,8 +49,38 @@ internal static class TrayTests
             Check(Tray.ImportFailure(line, fallback) == fallback, "untrusted CLI output");
     }
 
+    static Tray.Manifest Entry(string name, long bytes, long done = 0, string status = "missing", bool downloadable = true)
+    {
+        return new Tray.Manifest { modelName = name, bytes = bytes, downloadedBytes = done, status = status,
+            downloadable = downloadable };
+    }
+
+    static void CheckModelPlan()
+    {
+        const long MB = 1000000, reserve = 32 * 1024 * 1024;
+        var face = Entry("buffalo_l", 191 * MB);
+        var search = Entry("embeddinggemma-2-70-fp16", 910 * MB, 10 * MB, "paused");
+        var text = Entry("PP-OCRv6_medium", 139 * MB, 139 * MB, "ready");
+        var states = new[] { Entry("PP-OCRv6_small", 31 * MB), text, search, face };
+        var plan = new ModelPlan(states);
+        Check(plan.Models.SequenceEqual(new[] { face, search, text }), "offered models");
+        Check(plan.Missing && plan.Interrupted, "offer again");
+        Check(plan.Pending.SequenceEqual(new[] { face, search }), "ready models need no download");
+        Check(plan.Bytes == 1101 * MB && plan.Done == 10 * MB, "total");
+        Check(plan.Shortage(1091 * MB + reserve) == 0 && plan.Shortage(1091 * MB + reserve - 5) == 5, "space");
+        plan.Selected.Remove(face);
+        Check(plan.Bytes == 910 * MB && plan.Missing, "unselected");
+        search.status = "ready";
+        search.downloadedBytes = search.bytes;
+        Check(plan.Pending.Count == 0 && plan.Done == plan.Bytes && plan.Shortage(0) == 0, "finished");
+        face.status = "ready";
+        Check(!new ModelPlan(states).Missing, "all ready");
+        Check(new ModelPlan(new[] { Entry("buffalo_l", MB, 0, "missing", false) }).Models.Count == 0, "import only");
+    }
+
     static void Main()
     {
+        CheckModelPlan();
         CheckImportFailures();
         var model = new Tray.Manifest {
             task = "ocr", modelName = "sample", source = Rec, license = "sample terms", requiresAcceptance = true,

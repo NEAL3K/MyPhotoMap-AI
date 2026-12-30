@@ -32,8 +32,8 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
 * The build-only [Roslyn compiler](https://www.nuget.org/packages/Microsoft.Net.Compilers.Toolset/4.14.0)
   targets Windows .NET Framework 4.8. packages.py pins the compiler and CPython archives.
   `../build-source/windows/build.py` records compiler arguments. Setup.exe and
-  MyPhotoMap AI.exe use the adjacent Setup.cs and Tray.cs respectively, both with
-  Windows.cs. The kit retains service code, packaging helpers and build inputs for
+  MyPhotoMap AI.exe use the adjacent Setup.cs and Tray.cs with Models.cs respectively,
+  both with Windows.cs. The kit retains service code, packaging helpers and build inputs for
   review. That excerpt cannot rebuild the kit by itself: build.py also needs
   windows/packages.py and the Git checkout of the recorded revision. Before delivery verify the full source tree at `../revision.txt`, changes,
   interface definitions, build and installation steps, source access and signing.
@@ -71,4 +71,7 @@ proxies or redirects. For model and optional component management it also runs t
 bundled CLIs as local child processes without the token variable: model list, download,
 pause, and import of the selected manifest identity from a chosen folder, and component
 installation after explicit confirmation. No component or model is acquired on launch.
+After an install, the tray program offers the models that are still missing and only
+downloads the ones the user agrees to. Setup adds a Start menu shortcut. The optional
+startup shortcut is off by default and removed on rollback and uninstall.
 The Chinese user guide is docs/windows.md in the source repository.

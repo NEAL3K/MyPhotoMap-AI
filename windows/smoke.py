@@ -48,6 +48,7 @@ def smoke(archive):
         env = {k: v for k, v in os.environ.items() if not k.startswith("PHOTOMAP_AI_")}
         env.update(
             LOCALAPPDATA=str(local),
+            APPDATA=str(base / "roaming"),
             TEMP=tmp,
             TMP=tmp,
             PHOTOMAP_AI_HOME=str(home),
@@ -63,6 +64,9 @@ def smoke(archive):
 
         setup = kit / "Setup.exe"
         tray = root / "current/MyPhotoMap AI.exe"
+        programs = base / "roaming/Microsoft/Windows/Start Menu/Programs"
+        shortcut = programs / "MyPhotoMap AI.lnk"
+        startup = programs / "Startup/MyPhotoMap AI.lnk"
         check(setup, "install")
         with socket.socket() as occupied:
             occupied.bind(("127.0.0.1", port))
@@ -74,7 +78,12 @@ def smoke(archive):
             raise RuntimeError("Expected a DPAPI blob")
         check(tray, "--compact", "--smoke")
         check(setup, "install")
+        startup.parent.mkdir()
+        startup.write_bytes(shortcut.read_bytes())
         check(setup, "rollback")
+        if startup.exists() or not shortcut.exists():
+            raise RuntimeError("Unexpected shortcuts after rollback")
+        startup.write_bytes(shortcut.read_bytes())
         (kit / "files/revision.txt").write_text("damaged", "ascii")
         check(setup, "install", code=4)
         check(tray, "--smoke")
@@ -85,6 +94,8 @@ def smoke(archive):
             raise RuntimeError("Unexpected deletion")
         extra.unlink()
         check(setup, "uninstall")
+        if shortcut.exists() or startup.exists():
+            raise RuntimeError("Unexpected shortcuts after uninstall")
         if root.exists() or token != (home / "token.dpapi").read_bytes() or sentinel.read_bytes() != b"preserve":
             raise RuntimeError("Unexpected uninstall result")
 

@@ -20,6 +20,18 @@ internal sealed class Setup : Form
         }
     }
 
+    // Runs on the STA thread once the files are in place. An older version cannot turn
+    // automatic start off again, so a rollback always clears it.
+    static int Link(string action)
+    {
+        try {
+            if (action == "install") Shortcut.Create(Shortcut.StartMenu);
+            else Shortcut.Delete(Shortcut.Startup);
+            if (action == "uninstall") Shortcut.Delete(Shortcut.StartMenu);
+            return 0;
+        } catch { return 5; }
+    }
+
     Setup()
     {
         SuspendLayout();
@@ -34,7 +46,7 @@ internal sealed class Setup : Form
         Padding = new Padding(20);
         var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48 };
         bool installed = Directory.Exists(Path.Combine(DesktopApp.Root, "current"));
-        note.Text = (installed ? "请先从托盘退出。升级和卸载会保留设置与模型。" : "仅为当前用户安装，模型按需获取。")
+        note.Text = (installed ? "请先从托盘退出。升级和卸载会保留设置与模型。" : "仅为当前用户安装。")
             + "\r\n\r\n" + DesktopApp.Root;
         Controls.Add(note);
         Controls.Add(row);
@@ -52,13 +64,20 @@ internal sealed class Setup : Form
                 int code;
                 try { code = await Task.Run(() => Run(action)); }
                 catch { code = 2; }
-                busy = false;
                 if (code == 0) {
-                    if (action != "uninstall") Process.Start(Path.Combine(DesktopApp.Root, "current", "MyPhotoMap AI.exe"));
+                    if (Link(action) != 0) DesktopApp.Alert("快捷方式未能更新。");
+                    if (action != "uninstall") {
+                        note.Text = "正在打开…";
+                        // Keep this window until the next step is on screen.
+                        using (var next = Process.Start(DesktopApp.Program, action == "install" ? "--setup" : ""))
+                            await Task.Run(() => { try { next.WaitForInputIdle(15000); } catch (InvalidOperationException) { } });
+                    }
                     else DesktopApp.Alert("已卸载。设置与模型已保留。");
+                    busy = false;
                     Close();
                     return;
                 }
+                busy = false;
                 note.Text = code == 28 ? "空间不足。请腾出空间后重试。" :
                     code == 3 ? "自检失败。请检查 x64 Visual C++ 运行库及安装文件。" :
                     code == 4 ? "目录中有未知文件或校验失败。请保留原目录，核对后重试。" :
@@ -77,7 +96,10 @@ internal sealed class Setup : Form
         Application.EnableVisualStyles();
         if (args.Length == 0) Application.Run(new Setup());
         else if (args.Length == 1 &&
-            (args[0] == "install" || args[0] == "rollback" || args[0] == "uninstall")) return Run(args[0]);
+            (args[0] == "install" || args[0] == "rollback" || args[0] == "uninstall")) {
+            int code = Run(args[0]);
+            return code == 0 ? Link(args[0]) : code;
+        }
         else return 1;
         return 0;
     }

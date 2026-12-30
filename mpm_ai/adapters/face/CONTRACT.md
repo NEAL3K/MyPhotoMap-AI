@@ -10,12 +10,13 @@ similarity transform. It does not require the InsightFace Python package.
 
 [InsightFace terms](https://github.com/deepinsight/insightface#license) restrict
 pretrained models to non-commercial research unless separately licensed. Verify
-permission for the intended use of buffalo_l before importing. File possession,
-hash equality, and the code license do not grant that permission. No weights,
-automatic download, or consent defaults. The model store enforces acceptance and
-checks the [manifest](../manifests/buffalo_l.json) before loading.
+permission for the intended use of buffalo_l before downloading or importing.
+File possession, hash equality, and the code license do not grant that permission.
+No weights are bundled, and nothing is fetched before the user agrees to the terms.
+The model store enforces acceptance and checks the
+[manifest](../manifests/buffalo_l.json) before loading.
 
-| User-supplied file | Exact byte reference in the pinned Immich mirror |
+| Installed file | Exact byte reference in the pinned Immich mirror |
 | --- | --- |
 | det_10g.onnx | [detection/model.onnx](https://huggingface.co/immich-app/buffalo_l/blob/d09715916a0778919a770c343533641e250b8699/detection/model.onnx) |
 | w600k_r50.onnx | [recognition/model.onnx](https://huggingface.co/immich-app/buffalo_l/blob/d09715916a0778919a770c343533641e250b8699/recognition/model.onnx) |
