@@ -38,6 +38,7 @@ ERRORS = {
     "unsafe_redirect",
     "io_error",
     "source_missing",
+    "location_missing",
 }
 
 
@@ -75,7 +76,11 @@ def _display_sources(manifest: Manifest) -> list[dict[str, str]]:
 
 
 class Installation:
-    def __init__(self, root: Path, manifest: Manifest):
+    def __init__(self, root: Path, manifest: Manifest, *, chosen: bool = False):
+        self.root = root
+        # The user chose this folder. It exists, or its drive is gone. Never create it again.
+        self.chosen = chosen
+        self.cancelled: Callable[[], bool] = lambda: False
         self.manifest = manifest
         self.base = root / manifest.key
         self.live = self.base / "installed"
@@ -85,8 +90,15 @@ class Installation:
         self.error = self.base / "error"
         self._corrupt_receipt: str | None = None
 
+    def _available(self) -> None:
+        if self.chosen and not (self.root.is_absolute() and directory(self.root)):
+            raise StoreError("location_missing")
+
+    def _directory(self, path: Path) -> None:
+        directory(path, create=True, private=not self.chosen)
+
     def _check_cancel(self) -> None:
-        if not check(self.running):
+        if self.cancelled() or not check(self.running):
             raise StoreError("cancelled")
 
     def _stamp(self, container: Path, *, verify: bool, installing: bool = False) -> str:
@@ -113,6 +125,8 @@ class Installation:
                     while block := handle.read(CHUNK):
                         if installing:
                             self._check_cancel()
+                        elif self.cancelled():
+                            raise StoreError("cancelled")
                         sha.update(block)
                 if sha.hexdigest() != file.sha256:
                     if container == self.stage:
@@ -142,6 +156,18 @@ class Installation:
             self._corrupt_receipt = None
         return matches
 
+    def verify(self, cancelled: Callable[[], bool]) -> str:
+        """Hash the installed files whatever their receipt says, and return the receipt they deserve."""
+        self.cancelled = cancelled
+        return self._stamp(self.live, verify=True)
+
+    def approve(self, receipt: str) -> None:
+        if read_marker(self.live / "receipt") != receipt:
+            write_marker(self.live / "receipt", receipt)
+
+    def clear_installed(self) -> None:
+        self._clear(self.live)
+
     def ready(self) -> bool:
         try:
             return self._installed()
@@ -168,6 +194,7 @@ class Installation:
         m = self.manifest
         size, state, error = 0, "missing", None
         try:
+            self._available()
             if self._installed():
                 size, state = m.size, "ready"
             elif directory(self.base):
@@ -268,7 +295,7 @@ class Installation:
 
     def _transfer(self, file: File, source: Path | None, done: int, progress: Progress | None) -> None:
         path = self.stage / "files" / file.path
-        directory(path.parent, create=True)
+        self._directory(path.parent)
         info = check(path)
         if source is not None:
             src = source / file.path
@@ -304,7 +331,7 @@ class Installation:
         if installed and source is None:
             return
         m = self.manifest
-        directory(self.stage, create=True)
+        self._directory(self.stage)
         _space(self.base, m.size - self._partial_bytes() if source is None else m.size)
         done = 0
         for file in m.files:
@@ -337,7 +364,8 @@ class Installation:
             raise StoreError("license_required")
         if source is None and not self.manifest.downloadable:
             raise StoreError("offline_only")
-        directory(self.base, create=True)
+        self._available()
+        self._directory(self.base)
         with exclusive(self.lock):
             remove(self.error)
             write_marker(self.running, "")
@@ -356,8 +384,8 @@ class Installation:
 
 
 class Store:
-    def __init__(self, root: Path, manifests: tuple[Manifest, ...]):
-        self.models = {(m.task, m.model_name): Installation(root, m) for m in manifests}
+    def __init__(self, root: Path, manifests: tuple[Manifest, ...], *, chosen: bool = False):
+        self.models = {(m.task, m.model_name): Installation(root, m, chosen=chosen) for m in manifests}
 
     def find(self, task: str, name: str, revision: str | None = None) -> Installation:
         item = self.models.get((task, name))

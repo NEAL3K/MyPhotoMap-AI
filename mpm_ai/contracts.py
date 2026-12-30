@@ -81,6 +81,6 @@ class Unavailable:
         raise FileNotFoundError
 
 
-def open_store(root: Path) -> ModelStore:
+def open_store(home: Path) -> ModelStore:
     module = _optional("mpm_ai.model_store")
-    return Unavailable() if module is None else cast(ModelStore, module.create_store(root))
+    return Unavailable() if module is None else cast(ModelStore, module.open_home(home))

@@ -144,9 +144,34 @@ internal static class TrayTests
         Check(plan.Pending.Count == 0 && plan.Bytes == 0 && plan.Shortage(0, 0, true) == 0, "finished");
     }
 
+    static void CheckLocation()
+    {
+        // A folder that already has models decides what to start with. Otherwise the choice stays.
+        var plan = new ModelPlan(States(), null);
+        plan.Pick(plan.Offered("clip").Single(m => m.modelName == "chinese-clip-b16-rgb"));
+        plan.Refresh(States());
+        Check(plan.Set == ModelSet.Custom, "empty folder keeps the choice");
+        var states = States();
+        Ready(states, "embeddinggemma-2-70-fp16");
+        Ready(states, "PP-OCRv6_medium");
+        plan.Refresh(states);
+        Check(plan.Set == ModelSet.High && plan.Bytes == 191 * MB, "existing models are used");
+        plan.Pick(plan.Offered("ocr").Single(m => m.modelName == "PP-OCRv6_small"));
+        plan.Refresh(states);
+        Check(plan.Set == ModelSet.Custom, "moved models keep the choice");
+
+        using (var font = new System.Drawing.Font("Microsoft YaHei UI", 9)) {
+            const string path = @"D:\one\two\three\four\five\six\seven\eight\MyPhotoMap-AI\models";
+            string text = DesktopApp.Shorten(path, font, 200);
+            Check(text.StartsWith(@"D:\") && text.EndsWith(@"\models") && text.Contains("…"), "shortened path");
+            Check(DesktopApp.Shorten(path, font, 2000) == path, "short path");
+        }
+    }
+
     static void Main()
     {
         CheckModelPlan();
+        CheckLocation();
         CheckImportFailures();
         var model = new Tray.Manifest {
             task = "ocr", modelName = "sample", source = Rec, license = "sample terms", requiresAcceptance = true,

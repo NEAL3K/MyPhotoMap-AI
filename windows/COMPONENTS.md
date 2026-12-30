@@ -74,6 +74,8 @@ installation after explicit confirmation. No component or model is acquired on l
 After an install, the tray program offers a set of models and, with an NVIDIA card, the
 CUDA component. It only downloads what the user agrees to. Interrupted component archives
 stay in `components/downloads-<device>-<lock digest>` until the component is installed.
-The last device that worked is remembered in the `device` file of the data folder. Setup adds a Start menu shortcut. The optional
+The last device that worked is remembered in the `device` file of the data folder, a chosen
+models folder in `location`. The component stays in the install root. Uninstall keeps the
+models wherever they are. Setup adds a Start menu shortcut. The optional
 startup shortcut is off by default and removed on rollback and uninstall.
 The Chinese user guide is docs/windows.md in the source repository.

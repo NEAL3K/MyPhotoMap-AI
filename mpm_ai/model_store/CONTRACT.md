@@ -82,10 +82,13 @@ python -m mpm_ai.model_store [--root MODELS] status|verify|cancel TASK NAME
 python -m mpm_ai.model_store [--root MODELS] download TASK NAME [--accept-license]
 python -m mpm_ai.model_store [--root MODELS] import TASK NAME SOURCE_DIRECTORY [--accept-license]
 python -m mpm_ai.model_store [--root MODELS] clean TASK NAME [--remove]
+python -m mpm_ai.model_store relocate FOLDER [--avoid PATH] [--check | --supervised]
 ```
 
-Default MODELS is `PHOTOMAP_AI_HOME/models` or
-`%LOCALAPPDATA%/MyPhotoMap-AI/models`. Use a private, current-user directory.
+HOME is `PHOTOMAP_AI_HOME` or `%LOCALAPPDATA%/MyPhotoMap-AI`. Default MODELS is the
+folder named in `HOME/location`, otherwise `HOME/models`. The service uses the same
+rule. A named folder that is gone fails with location_missing, it is never created or
+replaced by the default. Use a private, current-user directory.
 Never run this tool elevated against a cache writable by other users. Imports
 require regular files and directories without junctions, symlinks or hard links.
 The CLI uses the installed catalog only. Pass --accept-license only on explicit
@@ -99,3 +102,14 @@ Clean removes incomplete data for the selected revision. --remove also removes
 its installed files, so stop inference before explicit removal. Neither operation
 removes other revisions or arbitrary unlisted files. An upgrade uses a separate
 directory, leaving the old service's verified files available on rollback.
+
+Relocate moves the installed models to `FOLDER/MyPhotoMap-AI/models` on a fixed local
+drive and records it in `HOME/location`. It holds `HOME/service.lock`, so stop the
+service first. One drive uses renames. Another drive gets copies that are checked against
+the manifests before the setting changes, and only then are the old files removed.
+Installed models that FOLDER already contains are used after hashing. Incomplete
+downloads are not moved. A failure, or closed stdin with --supervised, keeps the old
+folder and removes what this move wrote. `HOME/location.move` lets the next command or
+service start do the same after a power failure. Links and unknown files inside a model's
+folder stop the move, with the entry's name in the error object. Other entries stay
+where they are and set leftover in the result.

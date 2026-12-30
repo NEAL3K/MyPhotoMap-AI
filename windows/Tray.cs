@@ -30,8 +30,12 @@ internal sealed class Tray : Form
     readonly bool demo;
     readonly bool smoke, autoStart, background;
     readonly CheckBox startup;
+    readonly Label lost = new Label { TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false, Visible = false };
+    ModelSetup window;
+    bool missing, restart;
     bool running, busy, quitting, opened;
     bool cancelling;
+    const string Missing = "找不到存放模型的文件夹";
     Manifest transferring;
     Process server;
     string Device { get { return devices[device.SelectedIndex]; } }
@@ -184,6 +188,7 @@ internal sealed class Tray : Form
         Add(setup, compact ? 174 : 286, 66, 110);
         Add(models, 20, 126, 250);
         Add(manage, 286, 122, 110);
+        Add(lost, 20, 122, 262);
         var config = new Button { Text = "打开配置目录" };
         var exit = new Button { Text = "退出" };
         startup = StartupBox(() => Installed ? Device : "cpu");
@@ -225,8 +230,11 @@ internal sealed class Tray : Form
         summary.Enabled = false;
         var download = actions.Items.Add("下载 / 继续", null, async (s, e) => await InstallModel(true));
         actions.Items.Add("从文件夹导入…", null, async (s, e) => await InstallModel(false));
+        actions.Items.Add(new ToolStripSeparator());
+        actions.Items.Add("选择模型和存放位置…", null, async (s, e) => await OpenModels());
         manage.Click += async (s, e) => {
             if (transferring != null) { await Pause(); return; }
+            if (missing) { await OpenModels(); return; }
             manage.Enabled = false;
             await RefreshModels();
             if (IsDisposed || busy) return;
@@ -263,6 +271,11 @@ internal sealed class Tray : Form
         };
         timer.Start();
         Shown += (s, e) => Opened();
+        Activated += async (s, e) => {
+            if (busy || window != null || demo || missing == DesktopApp.ModelsMissing) return;
+            UpdateState();
+            await RefreshModels();
+        };
         UpdateState();
         ResumeLayout();
     }
@@ -275,7 +288,7 @@ internal sealed class Tray : Form
         if (IsDisposed) return;
         if ((autoStart || smoke) && !running) await Toggle();
         if (background && !running && !IsDisposed)
-            tray.ShowBalloonTip(8000, DesktopApp.Title, status.Text, ToolTipIcon.Warning);
+            tray.ShowBalloonTip(8000, DesktopApp.Title, status.Text + (missing ? "\r\n" + DesktopApp.Models : ""), ToolTipIcon.Warning);
         if (smoke) {
             Environment.ExitCode = running ? 0 : 5;
             if (running) await Toggle();
@@ -308,10 +321,10 @@ internal sealed class Tray : Form
         return box;
     }
 
-    void Restore() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+    void Restore() { Show(); WindowState = FormWindowState.Normal; if (window != null) window.Activate(); else Activate(); }
     void Quit()
     {
-        if (busy) { Restore(); return; }
+        if (busy || window != null) { Restore(); return; }
         if (!smoke && running && !DesktopApp.Ask("停止本机服务并退出？正在执行的任务会中断。")) return;
         quitting = true;
         Close();
@@ -320,7 +333,8 @@ internal sealed class Tray : Form
     void UpdateState(string message = null)
     {
         bool installed = Installed;
-        status.Text = message ?? (running ? "运行中" : "已停止");
+        missing = !demo && DesktopApp.ModelsMissing;
+        status.Text = message ?? (missing ? Missing : running ? "运行中" : "已停止");
         status.ForeColor = running ? Color.SeaGreen : Color.FromArgb(59, 67, 79);
         tray.Text = DesktopApp.Title + " · " + status.Text;
         toggle.Text = running ? "停止" : "启动";
@@ -336,6 +350,14 @@ internal sealed class Tray : Form
     void ShowModelState()
     {
         if (specs.Count == 0) return;
+        models.Visible = !missing;
+        lost.Visible = missing;
+        if (missing) {
+            lost.Text = DesktopApp.Shorten(DesktopApp.Models, lost.Font, lost.Width);
+            hint.SetToolTip(lost, DesktopApp.Models);
+            manage.Text = "更改位置…";
+            return;
+        }
         var model = specs[models.SelectedIndex];
         manage.Text = transferring != null ? "暂停" :
             model.status == "ready" ? "已就绪 ▾" :
@@ -385,6 +407,12 @@ internal sealed class Tray : Form
         if (busy || !toggle.Enabled) return;
         if (demo) { running = !running; UpdateState(); return; }
         if (running && !smoke && !DesktopApp.Ask("停止本机服务？正在执行的任务会中断。")) return;
+        if (!running && DesktopApp.ModelsMissing) { UpdateState(); return; }
+        await Switch();
+    }
+
+    async Task Switch()
+    {
         busy = true;
         UpdateState(running ? "正在停止…" : "正在启动…");
         string message = null;
@@ -558,6 +586,43 @@ internal sealed class Tray : Form
             ModelCli.Command(args.ToArray()), model, importing: !download);
     }
 
+    // The setup window again, at any time. It asks the tray to stop the service while the folder changes.
+    async Task OpenModels()
+    {
+        if (demo) { DesktopApp.Alert("预览不会读取本机的模型。"); return; }
+        busy = true;
+        UpdateState("正在读取模型…");
+        var plan = await Task.Run(() => ModelSetup.Pending(true));
+        busy = false;
+        UpdateState();
+        if (IsDisposed) return;
+        if (plan == null) { DesktopApp.Alert("无法读取模型清单，请重新运行安装程序。"); return; }
+        bool accelerated = Acceleration.Installed;
+        using (window = new ModelSetup(plan, Suspend, Resume)) window.ShowDialog(this);
+        window = null;
+        if (!accelerated && Acceleration.Installed && !running) device.SelectedIndex = Array.IndexOf(devices, "cuda");
+        startup.Checked = Shortcut.Exists(Shortcut.Startup);
+        if (!running) UpdateState(restart ? status.Text : null); else UpdateState();
+        restart = false;
+        await RefreshModels();
+    }
+
+    async Task<bool> Suspend()
+    {
+        restart = running;
+        if (!running) return true;
+        if (!DesktopApp.Ask("更改位置需要先停止本机服务，正在执行的任务会中断。继续？")) return false;
+        await Switch();
+        return !running;
+    }
+
+    // On the same device. The status shows a failed start as usual.
+    async Task Resume()
+    {
+        if (restart && !running) await Switch();
+        if (running) restart = false;
+    }
+
     static Form active;
 
     static void Run(Form form)
@@ -601,8 +666,10 @@ internal sealed class Tray : Form
                 (WaitHandle)new EventWaitHandle(false, EventResetMode.AutoReset, name)) {
                 ThreadPool.RegisterWaitForSingleObject(wake, (s, timeout) => {
                     var form = active;
+                    var tray = form as Tray;
                     try {
                         form.BeginInvoke(new Action(() => {
+                            if (tray != null) { tray.Restore(); return; }
                             form.Show();
                             form.WindowState = FormWindowState.Normal;
                             form.Activate();

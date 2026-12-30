@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -35,6 +36,29 @@ internal static class DesktopApp
             Directory.CreateDirectory(Home);
             File.WriteAllText(DeviceFile, value);
         }
+    }
+
+    static readonly string LocationFile = Path.Combine(Home, "location");
+
+    // model_store/location.py writes this choice and reads it for every download and service start.
+    public static string Models {
+        get {
+            if (!File.Exists(LocationFile)) return Path.Combine(Home, "models");
+            try { return File.ReadAllText(LocationFile).Trim(); }
+            catch { return ""; } // Counts as missing. Never fall back to the default folder.
+        }
+    }
+
+    // Only a chosen folder can go missing. The default one is created by the first download.
+    public static bool ModelsMissing { get { return File.Exists(LocationFile) && !Directory.Exists(Models); } }
+
+    // Shortens the middle, so that the drive and the last folder stay readable.
+    public static string Shorten(string path, Font font, int width)
+    {
+        string text = path;
+        for (int keep = path.Length - 1; keep > 8 && TextRenderer.MeasureText(text, font).Width > width; keep--)
+            text = path.Substring(0, keep / 2) + "…" + path.Substring(path.Length - (keep - keep / 2));
+        return text;
     }
 
     public static ProcessStartInfo Python(string folder, params string[] arguments)

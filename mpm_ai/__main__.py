@@ -36,9 +36,11 @@ def main() -> None:
     except ValueError:
         raise SystemExit("Invalid MyPhotoMap AI settings. Check token, URL, home, device and limits.") from None
     os.environ.pop("PHOTOMAP_AI_TOKEN", None)
+    # Creating the store also completes or takes back a move that was cut off. That needs the lock as well.
+    app = create_app(settings)
     with instance_lock(settings.home):
         uvicorn.run(
-            create_app(settings),
+            app,
             host="127.0.0.1",
             port=settings.port,
             workers=1,

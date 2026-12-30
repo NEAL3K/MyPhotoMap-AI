@@ -190,7 +190,7 @@ def test_import_restart_verify_and_clean(cache: Store, item: Installation, sourc
     with pytest.raises(StoreError, match="license_required"):
         item.install(source=source)
     item.install(source=source, accepted=True)
-    reopened = open_store(tmp_path / "models")
+    reopened = open_store(tmp_path)
     assert reopened.ready(SPEC)
     folder = reopened.resolve(SPEC)
     assert (folder / FILE["path"]).read_bytes() == b"abc"
