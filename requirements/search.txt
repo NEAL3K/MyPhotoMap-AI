@@ -1,0 +1,4 @@
+# Use with exactly one service runtime profile.
+tokenizers==1.0.1
+# Parses the two pinned vision graphs for the DirectML compatibility transform.
+onnx==1.24.0
