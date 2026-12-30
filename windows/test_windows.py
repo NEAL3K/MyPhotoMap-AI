@@ -166,6 +166,28 @@ class WindowsTests(unittest.TestCase):
         self.assertFalse(home.exists() or self.root.exists())
 
     @patch("maintenance.probe")
+    def test_reinstall_beside_files_that_uninstall_left(self, probe):
+        maintenance.maintain(self.root, "install", self.payload)
+        components = self.root / "components"
+        # What a power failure or a kill leaves of a component that was being unpacked.
+        unfinished = components / "tmpk3_9xa2b/profile"
+        for name in ("onnxruntime/capi/provider.dll", "example-1.dist-info/METADATA", "sources.json"):
+            (unfinished / name).parent.mkdir(parents=True, exist_ok=True)
+            (unfinished / name).write_text("ours")
+        names = ("tmpabcdefgh/profile/photo.jpg", "tmpabcdefgi/script.py", "tmp12345678")
+        mine = [self.root / "notes.txt", *(components / name for name in names)]
+        for path in mine:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("mine")
+        for _ in range(2):
+            maintenance.maintain(self.root, "uninstall")
+            self.assertEqual({p for p in self.root.rglob("*") if p.is_file()}, set(mine))
+            self.assertFalse(unfinished.parent.exists())
+            maintenance.maintain(self.root, "install", self.payload)
+            self.assertEqual((self.root / "current/file").read_text(), "v1")
+        self.assertEqual({p.read_text() for p in mine}, {"mine"})
+
+    @patch("maintenance.probe")
     def test_uninstall_checks_first_and_goes_on_after_a_failure(self, probe):
         maintenance.maintain(self.root, "install", self.payload)
         maintenance.maintain(self.root, "install", self.payload)

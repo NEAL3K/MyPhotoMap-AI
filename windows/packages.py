@@ -131,16 +131,18 @@ def plain(path):
     return path
 
 
-def inventory(root):
+def contents(root):
+    """Every file below. Refuses links."""
     plain(root)
-    result = {}
     for directory, folders, files in root.walk(on_error=raise_error):
         for name in folders:
             plain(directory / name)
         for name in files:
-            path = plain(directory / name)
-            result[path.relative_to(root).as_posix()] = digest(path)
-    return result
+            yield plain(directory / name)
+
+
+def inventory(root):
+    return {path.relative_to(root).as_posix(): digest(path) for path in contents(root)}
 
 
 def raise_error(error):

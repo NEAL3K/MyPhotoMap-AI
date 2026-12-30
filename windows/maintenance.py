@@ -14,10 +14,25 @@ import sys
 import tempfile
 from pathlib import Path
 
-from packages import HERE, Stranger, clear, inventory, move_new, owned, patiently, plain, seal, space, verify
+from packages import (
+    HERE,
+    Stranger,
+    clear,
+    contents,
+    include,
+    move_new,
+    owned,
+    patiently,
+    plain,
+    seal,
+    space,
+    verify,
+)
 
 PAYLOAD = HERE.parent
 MARKER = b"MyPhotoMap AI Windows x64 v1\n"
+VERSIONS = ("current", "previous", ".rollback")
+OWN = ("sources.json", "contents.json")
 
 
 def probe(folder):
@@ -79,20 +94,33 @@ def place_uninstaller(root, payload, tmp):
     move_new(stage, target)
 
 
+def unfinished(path):
+    """A component that host.py was unpacking when it was killed. It has no list of its files yet,
+    so everything in it must be something that host.py writes there."""
+    if not re.fullmatch(r"tmp[a-z0-9_]{8}", path.name) or not path.is_dir():
+        return False
+    try:
+        names = [p.relative_to(path).as_posix().partition("/") for p in contents(path)]
+        return all(top == "profile" and (name in OWN or include(name)) for top, _, name in names)
+    except ValueError:  # a link or an odd name
+        return False
+
+
 def uninstall(root, home, models):
     """Returns the model folders that keep other files. Can be repeated after a failure."""
     # The uninstaller itself goes last. Until then Windows can start it again.
-    names = ("current", "previous", ".rollback")
-    managed = [root / name for name in names if (root / name).exists()]
-    downloads = []
+    managed = [root / name for name in VERSIONS if (root / name).exists()]
+    incomplete = []
     components = root / "components"
     if components.exists():
         for p in plain(components).iterdir():
             if re.fullmatch(r"(cuda|directml)-[a-f0-9]{16}", p.name):
                 managed.append(p)
             elif re.fullmatch(r"downloads-(cuda|directml)-[a-f0-9]{16}", p.name):
-                inventory(p)  # refuses links
-                downloads.append(p)
+                list(contents(p))  # refuses links
+                incomplete.append(p)
+            elif unfinished(p):
+                incomplete.append(p)
     uninstaller = root / "uninstall"
     # Check everything before the first deletion.
     trees = [(p, owned(p)) for p in managed]
@@ -102,7 +130,7 @@ def uninstall(root, home, models):
         from mpm_ai.model_store import removal
 
         kept = removal.erase(home)
-    for p in downloads:
+    for p in incomplete:
         patiently(lambda p=p: shutil.rmtree(p))
     for p, files in trees:
         clear(p, files)
@@ -122,13 +150,15 @@ def maintain(root, action, payload=PAYLOAD, models=False):
     if root.resolve().is_relative_to(home.resolve()) or home.resolve().is_relative_to(root.resolve()):
         raise ValueError("Settings and install folders must be separate")
     owner = root / ".installation"
-    if action == "install" and not root.exists():
-        root.mkdir(parents=True)
-        with owner.open("xb") as f:
-            f.write(MARKER)
+    if action == "install":
+        root.mkdir(parents=True, exist_ok=True)
     plain(root)
-    if action == "uninstall" and not owner.exists() and (root / "uninstall/contents.json").is_file():
-        owner.write_bytes(MARKER)  # An older kit has removed the rest and does not know the uninstaller.
+    if not os.path.lexists(owner):
+        # An uninstall keeps the folder for the user's own files, and an older kit keeps the uninstaller.
+        # Neither stands in the way of a new installation.
+        vacant = not any(os.path.lexists(root / name) for name in VERSIONS)
+        if action == "install" and vacant or action == "uninstall" and (root / "uninstall/contents.json").is_file():
+            owner.write_bytes(MARKER)
     with plain(owner).open("r+b") as handle:
         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         if handle.read() != MARKER:

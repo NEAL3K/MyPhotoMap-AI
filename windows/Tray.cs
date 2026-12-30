@@ -542,7 +542,7 @@ internal sealed class Tray : Form
         var choice = MessageBox.Show("从 PyPI 下载并校验？选择“否”可导入本地 wheel 文件夹。",
             DesktopApp.Title, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
         if (choice == DialogResult.Cancel) return;
-        var args = new List<string> { "host", "component", "--accept-license" };
+        var args = new List<string> { "host", "component", "--accept-license", "--supervised" };
         if (choice == DialogResult.No) {
             using (var picker = new FolderBrowserDialog()) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
@@ -550,7 +550,9 @@ internal sealed class Tray : Form
                 args.Add(picker.SelectedPath);
             }
         }
-        await RunOperation("正在安装组件…", "安装失败。请检查网络或文件版本后重试。", Command(args.ToArray()));
+        var info = Command(args.ToArray());
+        info.RedirectStandardInput = true; // Closes with the tray. host.py then stops and cleans up.
+        await RunOperation("正在安装组件…", "安装失败。请检查网络或文件版本后重试。", info);
         await Task.Run(() => Registration.UpdateSize());
     }
 
