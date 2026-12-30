@@ -12,7 +12,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
-from packages import HERE, LOCK, obtain, plain, profile_name, seal, unpack
+from packages import HERE, LOCK, move_new, obtain, plain, profile_name, seal, unpack
 
 COMPONENTS = HERE.parent.parent / "components"
 CUDA_DRIVER = 13000
@@ -144,7 +144,7 @@ def _component(device, dest, cache, offline):
             unpack(wheel, stage)
         (stage / "sources.json").write_text(json.dumps(items, sort_keys=True), "utf-8")
         seal(stage)
-        stage.rename(dest)
+        move_new(stage, dest)
 
 
 def supervise():

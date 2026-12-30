@@ -129,6 +129,13 @@ class WindowsTests(unittest.TestCase):
         maintenance.maintain(self.root, "rollback")
         self.assertEqual((self.root / "current/file").read_text(), "v1")
 
+    def test_new_tree_moves_once_it_is_released(self):
+        stage = Mock()
+        stage.rename.side_effect = [PermissionError(), PermissionError(), "moved"]
+        with patch("packages.time.sleep"):
+            self.assertEqual(packages.move_new(stage, "target"), "moved")
+        self.assertEqual(stage.rename.call_count, 3)
+
     def test_refuse_unowned_tree(self):
         self.root.mkdir(parents=True)
         protected = self.root / "unrelated"

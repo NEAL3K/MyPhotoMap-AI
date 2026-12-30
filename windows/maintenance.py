@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from packages import HERE, inventory, plain, space, verify
+from packages import HERE, inventory, move_new, plain, space, verify
 
 PAYLOAD = HERE.parent
 MARKER = b"MyPhotoMap AI Windows x64 v1\n"
@@ -46,7 +46,7 @@ def activate(root, stage):
             shutil.rmtree(previous)
         current.rename(previous)
     try:
-        stage.rename(current)
+        move_new(stage, current)
     except OSError:
         if previous.exists():
             previous.rename(current)

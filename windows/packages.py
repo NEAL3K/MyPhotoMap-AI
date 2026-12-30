@@ -5,6 +5,7 @@ import json
 import shutil
 import ssl
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -38,6 +39,16 @@ def profile_name(device):
 def space(path, size):
     if shutil.disk_usage(path).free < size + 32 * 1024 * 1024:
         raise OSError(28, "Insufficient space")
+
+
+def move_new(stage, target):
+    # Antivirus may still hold freshly written files, which briefly denies the rename.
+    for _ in range(40):
+        try:
+            return stage.rename(target)
+        except PermissionError:
+            time.sleep(0.25)
+    return stage.rename(target)
 
 
 def checked(path, item):
