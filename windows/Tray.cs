@@ -394,7 +394,40 @@ internal sealed class Tray : Form
         running = false;
     }
 
-    async Task RunOperation(string text, string failure, List<string> args, Manifest model = null)
+    internal static string ImportFailure(string line, string fallback)
+    {
+        // The model CLI ends an operation error with {"detail":"code"}. Never echo its output.
+        var detail = Regex.Match(line ?? "", @"\A\s*\{\s*""detail""\s*:\s*""([a-z_]+)""\s*\}\s*\z");
+        switch (detail.Groups[1].Value) {
+            case "unsafe_path":
+                return "文件或文件夹未通过安全检查。请先把模型文件复制到普通本地文件夹再导入，若仍失败，请检查模型缓存中的链接或未知文件。";
+            case "source_missing":
+                return "所选文件夹缺少模型文件。请核对文件名和子目录，选择包含整套文件的文件夹。";
+            case "model_missing":
+                return "校验时找不到模型文件。请检查模型缓存是否可用，再重新导入完整文件。";
+            case "size_mismatch":
+                return "模型文件大小不符。请核对模型版本，确认文件完整后再导入。";
+            case "checksum_mismatch":
+                return "模型文件校验失败。请从发布方重新获取与所选版本匹配的文件后再导入。";
+            case "disk_full":
+                return "模型缓存所在磁盘空间不足。请腾出空间后重试。";
+            case "busy":
+                return "该模型正在处理中。请等当前操作完成后再导入。";
+            case "io_error":
+                return "无法读取或写入模型文件。请检查源文件夹是否可读、模型缓存是否可写。";
+            case "license_required":
+                return "导入此模型需要确认授权。请先核对发布方条款，确认有权使用后再导入。";
+            case "invalid_manifest":
+            case "unknown_model":
+                return "无法核对模型清单。请检查服务安装包是否完整，版本是否匹配。";
+            case "cancelled":
+                return "导入已中断。需要时请重新选择文件夹导入。";
+            default:
+                return fallback;
+        }
+    }
+
+    async Task RunOperation(string text, string failure, List<string> args, Manifest model = null, bool importing = false)
     {
         busy = true;
         transferring = model;
@@ -411,9 +444,13 @@ internal sealed class Tray : Form
             code = await Task.Run(() => {
                 using (var p = Process.Start(info)) {
                     string line;
+                    string result = null;
                     int last = -1;
                     while ((line = p.StandardOutput.ReadLine()) != null) {
-                        if (!line.StartsWith("{\"downloadedBytes\"")) continue;
+                        if (!line.StartsWith("{\"downloadedBytes\"")) {
+                            if (importing) result = line;
+                            continue;
+                        }
                         var item = parser.Deserialize<Progress>(line);
                         if (item.bytes <= 0) continue;
                         int percent = Math.Min(100, (int)(100.0 * item.downloadedBytes / item.bytes));
@@ -427,6 +464,7 @@ internal sealed class Tray : Form
                         }));
                     }
                     p.WaitForExit();
+                    if (importing && p.ExitCode == 1) failure = ImportFailure(result, failure);
                     return p.ExitCode;
                 }
             });
@@ -500,7 +538,8 @@ internal sealed class Tray : Form
         if (!DesktopApp.Ask(model.Confirmation(download))) return;
         if (model.requiresAcceptance) args.Add("--accept-license");
         await RunOperation(download ? "正在下载…" : "正在导入…",
-            download ? "请检查网络和可用空间，重新选择下载可继续。" : "请检查文件夹的版本、完整性与可用空间。", args, model);
+            download ? "请检查网络和可用空间，重新选择下载可继续。" : "请检查文件夹的版本、完整性与可用空间。",
+            args, model, importing: !download);
     }
 
     [STAThread]

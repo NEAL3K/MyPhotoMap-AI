@@ -1,5 +1,5 @@
 // Compile with Windows.cs and Tray.cs, /main:TrayTests /codepage:65001 /r:System.Web.Extensions.dll.
-// Uses only in-memory manifests. Never starts a download or accepts terms.
+// Uses only in-memory manifests and CLI responses. Never starts a transfer or accepts terms.
 using System;
 using System.Web.Script.Serialization;
 
@@ -22,8 +22,35 @@ internal static class TrayTests
             "{\"models\":[{\"status\":\"paused\",\"license\":\"ignored\",\"source\":\"ignored\"" + field + "}]}").models[0];
     }
 
+    static void CheckImportFailures()
+    {
+        const string fallback = "fallback";
+        foreach (var expected in new[] {
+            new[] { "unsafe_path", "复制到普通本地文件夹" },
+            new[] { "source_missing", "文件名和子目录" },
+            new[] { "model_missing", "找不到模型文件" },
+            new[] { "size_mismatch", "大小不符" },
+            new[] { "checksum_mismatch", "校验失败" },
+            new[] { "disk_full", "腾出空间" },
+            new[] { "busy", "当前操作完成" },
+            new[] { "io_error", "可写" },
+            new[] { "license_required", "授权" },
+            new[] { "invalid_manifest", "模型清单" },
+            new[] { "unknown_model", "模型清单" },
+            new[] { "cancelled", "中断" }
+        }) {
+            string line = new JavaScriptSerializer().Serialize(new { detail = expected[0] });
+            Check(Tray.ImportFailure(line, fallback).Contains(expected[1]), expected[0]);
+        }
+        foreach (var line in new[] { null, "not JSON", "{\"detail\":\"unrecognized\"}",
+            "{\"detail\":\"unsafe_path: private\"}", "{\"detail\":\"C:\\\\private\"}",
+            "{\"detail\":{\"message\":\"private\"}}", "{\"downloadedBytes\":1,\"bytes\":2}" })
+            Check(Tray.ImportFailure(line, fallback) == fallback, "untrusted CLI output");
+    }
+
     static void Main()
     {
+        CheckImportFailures();
         var model = new Tray.Manifest {
             task = "ocr", modelName = "sample", source = Rec, license = "sample terms", requiresAcceptance = true,
             files = new[] { new Tray.Asset { url = Det + Pin, size = 10 }, new Tray.Asset { url = Rec + Pin, size = 20 },
