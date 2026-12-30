@@ -6,7 +6,9 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -23,15 +25,23 @@ internal sealed class Tray : Form
     readonly Button setup = new Button { Text = "安装组件…" };
     readonly string[] devices = { "cpu", "directml", "cuda" };
     readonly List<Manifest> specs = new List<Manifest>();
-    readonly Timer timer = new Timer { Interval = 1200 };
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1200 };
     readonly ToolTip hint = new ToolTip();
     readonly bool demo;
-    readonly bool smoke;
-    bool running, busy, quitting;
+    readonly bool smoke, autoStart, background;
+    readonly CheckBox startup;
+    readonly Label lost = new Label { TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false, Visible = false };
+    ModelSetup window;
+    bool missing, restart;
+    bool running, busy, quitting, opened;
     bool cancelling;
+    const string Missing = "找不到存放模型的文件夹";
     Manifest transferring;
     Process server;
     string Device { get { return devices[device.SelectedIndex]; } }
+    bool Installed {
+        get { return demo || Device == "cpu" || File.Exists(Path.Combine(Component, "sources.json")); }
+    }
     string Component {
         get {
             string names = File.ReadAllText(Path.Combine(DesktopApp.Base, @"runtime\profiles.json"));
@@ -47,12 +57,17 @@ internal sealed class Tray : Form
         public string license { get; set; }
         public bool requiresAcceptance { get; set; }
         public string status { get; set; }
+        public bool downloadable { get; set; }
+        public long bytes { get; set; }
+        public long downloadedBytes { get; set; }
+        public long unpackedBytes { get; set; }
         public Asset[] files { get; set; }
         // Optional CLI display data. An unfamiliar shape must not break status updates.
         public object sources { get; set; }
         internal void UpdateFrom(Manifest state)
         {
             status = state == null ? null : state.status;
+            downloadedBytes = state == null ? 0 : state.downloadedBytes;
             sources = state == null ? null : state.sources;
         }
 
@@ -104,7 +119,7 @@ internal sealed class Tray : Form
             return modelName + size + "\r\n" + (text.Length > 0 ? text + "\r\n" : "") + license + "\r\n\r\n" + prompt;
         }
 
-        public bool Downloadable { get { return files != null && files.Length > 0 && files.All(f => f.url != null); } }
+        public bool HasUrls { get { return files != null && files.Length > 0 && files.All(f => f.url != null); } }
         public string Summary {
             get {
                 string state = status == "ready" ? "已就绪" : status == "paused" ? "已暂停" :
@@ -114,7 +129,7 @@ internal sealed class Tray : Form
             }
         }
         public override string ToString() {
-            string use = task == "clip" ? "搜图" : task == "ocr" ? "文字" : "人物";
+            string use = task == "clip" ? "搜图" : task == "ocr" ? "文本识别" : "人物识别";
             string label = task == "ocr" ? modelName.Replace('_', ' ') : modelName;
             return use + " · " + label;
         }
@@ -139,11 +154,13 @@ internal sealed class Tray : Form
         Controls.Add(control);
     }
 
-    Tray(bool compact, bool preview, bool test, bool autoStart)
+    Tray(bool compact, bool preview, bool test, bool start, bool hidden)
     {
         SuspendLayout();
         demo = preview;
         smoke = test;
+        autoStart = start;
+        background = hidden;
         Text = DesktopApp.Title + (demo ? "  ·  交互预览" : "");
         AutoScaleDimensions = new SizeF(96, 96);
         Font = new Font("Microsoft YaHei UI", 10);
@@ -152,7 +169,7 @@ internal sealed class Tray : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
-        ClientSize = new Size(416, compact ? 118 : 236);
+        ClientSize = new Size(416, compact ? 118 : 276);
         Controls.Add(progress);
         device.AccessibleName = "运行设备";
         models.AccessibleName = "选择模型";
@@ -163,22 +180,28 @@ internal sealed class Tray : Form
         Add(status, 20, 14, 250);
         Add(toggle, 286, 14, 110);
         device.Items.AddRange(new[] { "CPU", "DirectML", "NVIDIA CUDA" });
-        device.SelectedIndex = Array.IndexOf(devices, Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE") ?? "cpu");
+        device.SelectedIndex = Array.IndexOf(devices, demo ? "cpu" : DesktopApp.Device);
         if (device.SelectedIndex < 0) throw new InvalidOperationException();
+        // A remembered device may have lost its component. An explicit choice stays.
+        if (!Installed && Environment.GetEnvironmentVariable("PHOTOMAP_AI_DEVICE") == null) device.SelectedIndex = 0;
         Add(device, 20, 70, compact ? 146 : 250);
         Add(setup, compact ? 174 : 286, 66, 110);
         Add(models, 20, 126, 250);
         Add(manage, 286, 122, 110);
+        Add(lost, 20, 122, 262);
         var config = new Button { Text = "打开配置目录" };
         var exit = new Button { Text = "退出" };
-        Add(config, 20, 182, 148);
-        Add(exit, 286, 182, 110);
+        startup = StartupBox(() => Installed ? Device : "cpu");
+        if (demo) startup.Enabled = false;
+        Add(startup, 20, 174, 250, 30);
+        Add(config, 20, 222, 148);
+        Add(exit, 286, 222, 110);
         if (compact) {
             var more = new Button { Text = "更多 ▾" };
             Add(more, 292, 66, 104);
             more.Click += (s, e) => {
                 bool expand = ClientSize.Height < exit.Bottom;
-                ClientSize = new Size(ClientSize.Width, expand ? exit.Bottom + exit.Top - manage.Bottom : more.Bottom + more.Top - toggle.Bottom);
+                ClientSize = new Size(ClientSize.Width, expand ? exit.Bottom + exit.Top - startup.Bottom : more.Bottom + more.Top - toggle.Bottom);
                 more.Text = expand ? "收起 ▴" : "更多 ▾";
             };
         }
@@ -197,7 +220,7 @@ internal sealed class Tray : Form
         }
         foreach (var spec in specs) models.Items.Add(spec);
         if (specs.Count == 0) models.Items.Add("未安装模型插件");
-        models.SelectedIndex = Math.Max(0, specs.FindIndex(m => m.Downloadable));
+        models.SelectedIndex = Math.Max(0, specs.FindIndex(m => m.HasUrls));
         models.SelectedIndexChanged += (s, e) => ShowModelState();
         device.SelectedIndexChanged += (s, e) => UpdateState();
         toggle.Click += async (s, e) => await Toggle();
@@ -207,15 +230,18 @@ internal sealed class Tray : Form
         summary.Enabled = false;
         var download = actions.Items.Add("下载 / 继续", null, async (s, e) => await InstallModel(true));
         actions.Items.Add("从文件夹导入…", null, async (s, e) => await InstallModel(false));
+        actions.Items.Add(new ToolStripSeparator());
+        actions.Items.Add("选择模型和存放位置…", null, async (s, e) => await OpenModels());
         manage.Click += async (s, e) => {
             if (transferring != null) { await Pause(); return; }
+            if (missing) { await OpenModels(); return; }
             manage.Enabled = false;
             await RefreshModels();
             if (IsDisposed || busy) return;
             manage.Enabled = true;
             var model = specs[models.SelectedIndex];
             summary.Text = model.Summary;
-            download.Available = model.Downloadable;
+            download.Available = model.HasUrls;
             download.Enabled = model.status != "ready" && model.status != "downloading";
             actions.Show(manage, 0, manage.Height);
         };
@@ -244,24 +270,61 @@ internal sealed class Tray : Form
             }
         };
         timer.Start();
-        Shown += async (s, e) => {
+        Shown += (s, e) => Opened();
+        Activated += async (s, e) => {
+            if (busy || window != null || demo || missing == DesktopApp.ModelsMissing) return;
+            UpdateState();
             await RefreshModels();
-            if (IsDisposed) return;
-            if ((autoStart || smoke) && !running) await Toggle();
-            if (smoke) {
-                Environment.ExitCode = running ? 0 : 5;
-                if (running) await Toggle();
-                Quit();
-            }
         };
         UpdateState();
         ResumeLayout();
     }
 
-    void Restore() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+    async void Opened()
+    {
+        if (opened) return;
+        opened = true;
+        await RefreshModels();
+        if (IsDisposed) return;
+        if ((autoStart || smoke) && !running) await Toggle();
+        if (background && !running && !IsDisposed)
+            tray.ShowBalloonTip(8000, DesktopApp.Title, status.Text + (missing ? "\r\n" + DesktopApp.Models : ""), ToolTipIcon.Warning);
+        if (smoke) {
+            Environment.ExitCode = running ? 0 : 5;
+            if (running) await Toggle();
+            Quit();
+        }
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        // An automatic start only adds the notification icon. The first Restore shows the window.
+        if (background && !IsHandleCreated) {
+            CreateHandle();
+            BeginInvoke(new Action(Opened));
+            value = false;
+        }
+        base.SetVisibleCore(value);
+    }
+
+    // Takes effect at once, in both windows. Off unless the current user turns it on.
+    internal static CheckBox StartupBox(Func<string> device)
+    {
+        var box = new CheckBox { Text = "开机时自动启动", AutoCheck = false, Checked = Shortcut.Exists(Shortcut.Startup) };
+        box.Click += (s, e) => {
+            try {
+                if (box.Checked) Shortcut.Delete(Shortcut.Startup);
+                else Shortcut.CreateStartup(device());
+                box.Checked = !box.Checked;
+            } catch { DesktopApp.Alert("无法更改开机启动设置。"); }
+        };
+        return box;
+    }
+
+    void Restore() { Show(); WindowState = FormWindowState.Normal; if (window != null) window.Activate(); else Activate(); }
     void Quit()
     {
-        if (busy) { Restore(); return; }
+        if (busy || window != null) { Restore(); return; }
         if (!smoke && running && !DesktopApp.Ask("停止本机服务并退出？正在执行的任务会中断。")) return;
         quitting = true;
         Close();
@@ -269,8 +332,9 @@ internal sealed class Tray : Form
 
     void UpdateState(string message = null)
     {
-        bool installed = demo || Device == "cpu" || File.Exists(Path.Combine(Component, "sources.json"));
-        status.Text = message ?? (running ? "运行中" : "已停止");
+        bool installed = Installed;
+        missing = !demo && DesktopApp.ModelsMissing;
+        status.Text = message ?? (missing ? Missing : running ? "运行中" : "已停止");
         status.ForeColor = running ? Color.SeaGreen : Color.FromArgb(59, 67, 79);
         tray.Text = DesktopApp.Title + " · " + status.Text;
         toggle.Text = running ? "停止" : "启动";
@@ -286,12 +350,20 @@ internal sealed class Tray : Form
     void ShowModelState()
     {
         if (specs.Count == 0) return;
+        models.Visible = !missing;
+        lost.Visible = missing;
+        if (missing) {
+            lost.Text = DesktopApp.Shorten(DesktopApp.Models, lost.Font, lost.Width);
+            hint.SetToolTip(lost, DesktopApp.Models);
+            manage.Text = "更改位置…";
+            return;
+        }
         var model = specs[models.SelectedIndex];
         manage.Text = transferring != null ? "暂停" :
             model.status == "ready" ? "已就绪 ▾" :
             model.status == "downloading" ? "下载中 ▾" :
             model.status == "paused" ? "继续 ▾" :
-            model.Downloadable ? "下载 / 导入 ▾" : "自备导入 ▾";
+            model.HasUrls ? "下载 / 导入 ▾" : "自备导入 ▾";
         hint.SetToolTip(models, model.Summary);
     }
 
@@ -299,18 +371,8 @@ internal sealed class Tray : Form
     {
         if (demo || specs.Count == 0) return;
         // A local read via the store avoids exposing a bearer token in this UI.
-        var info = Command("mpm_ai.model_store", "--root", Path.Combine(DesktopApp.Home, "models"), "list");
-        info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
-        info.RedirectStandardOutput = true;
         try {
-            var states = await Task.Run(() => {
-                using (var p = Process.Start(info)) {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    if (p.ExitCode != 0) throw new InvalidOperationException();
-                    return new JavaScriptSerializer().Deserialize<Catalog>(output).models;
-                }
-            });
+            var states = await Task.Run(() => ModelCli.List());
             if (IsDisposed) return;
             foreach (var model in specs)
                 model.UpdateFrom(states.FirstOrDefault(x => x.task == model.task && x.modelName == model.modelName));
@@ -345,6 +407,12 @@ internal sealed class Tray : Form
         if (busy || !toggle.Enabled) return;
         if (demo) { running = !running; UpdateState(); return; }
         if (running && !smoke && !DesktopApp.Ask("停止本机服务？正在执行的任务会中断。")) return;
+        if (!running && DesktopApp.ModelsMissing) { UpdateState(); return; }
+        await Switch();
+    }
+
+    async Task Switch()
+    {
         busy = true;
         UpdateState(running ? "正在停止…" : "正在启动…");
         string message = null;
@@ -370,6 +438,10 @@ internal sealed class Tray : Form
                     }
                 }
                 if (!running) throw new InvalidOperationException();
+                try {
+                    if (!smoke) DesktopApp.Device = Device;
+                    if (startup.Checked) Shortcut.CreateStartup(Device);
+                } catch { }
             }
         } catch (SocketException) {
             Stop();
@@ -427,7 +499,7 @@ internal sealed class Tray : Form
         }
     }
 
-    async Task RunOperation(string text, string failure, List<string> args, Manifest model = null, bool importing = false)
+    async Task RunOperation(string text, string failure, ProcessStartInfo info, Manifest model = null, bool importing = false)
     {
         busy = true;
         transferring = model;
@@ -437,37 +509,20 @@ internal sealed class Tray : Form
         UpdateState(text);
         int code;
         try {
-            var info = Command(args.ToArray());
-            info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
-            info.RedirectStandardOutput = true;
-            var parser = new JavaScriptSerializer();
-            code = await Task.Run(() => {
-                using (var p = Process.Start(info)) {
-                    string line;
-                    string result = null;
-                    int last = -1;
-                    while ((line = p.StandardOutput.ReadLine()) != null) {
-                        if (!line.StartsWith("{\"downloadedBytes\"")) {
-                            if (importing) result = line;
-                            continue;
-                        }
-                        var item = parser.Deserialize<Progress>(line);
-                        if (item.bytes <= 0) continue;
-                        int percent = Math.Min(100, (int)(100.0 * item.downloadedBytes / item.bytes));
-                        if (percent == last) continue;
-                        last = percent;
-                        Invoke(new Action(() => {
-                            progress.Style = ProgressBarStyle.Continuous;
-                            progress.Value = percent;
-                            status.Text = text + " " + percent + "%";
-                            manage.Enabled = model != null && !cancelling && percent < 100;
-                        }));
-                    }
-                    p.WaitForExit();
-                    if (importing && p.ExitCode == 1) failure = ImportFailure(result, failure);
-                    return p.ExitCode;
-                }
-            });
+            string result = null;
+            int last = -1;
+            code = await Task.Run(() => ModelCli.Run(info, item => {
+                int percent = Math.Min(100, (int)(100.0 * item.downloadedBytes / item.bytes));
+                if (percent == last) return;
+                last = percent;
+                Invoke(new Action(() => {
+                    progress.Style = ProgressBarStyle.Continuous;
+                    progress.Value = percent;
+                    status.Text = text + " " + percent + "%";
+                    manage.Enabled = model != null && !cancelling && percent < 100;
+                }));
+            }, out result));
+            if (importing && code == 1) failure = ImportFailure(result, failure);
         } catch { code = 2; }
         progress.Visible = false;
         transferring = null;
@@ -487,7 +542,7 @@ internal sealed class Tray : Form
         var choice = MessageBox.Show("从 PyPI 下载并校验？选择“否”可导入本地 wheel 文件夹。",
             DesktopApp.Title, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
         if (choice == DialogResult.Cancel) return;
-        var args = new List<string> { "host", "component", "--accept-license" };
+        var args = new List<string> { "host", "component", "--accept-license", "--supervised" };
         if (choice == DialogResult.No) {
             using (var picker = new FolderBrowserDialog()) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
@@ -495,13 +550,10 @@ internal sealed class Tray : Form
                 args.Add(picker.SelectedPath);
             }
         }
-        await RunOperation("正在安装组件…", "安装失败。请检查网络或文件版本后重试。", args);
-    }
-
-    List<string> ModelArgs(string action, Manifest model)
-    {
-        return new List<string> { "mpm_ai.model_store", "--root", Path.Combine(DesktopApp.Home, "models"),
-            action, model.task, model.modelName };
+        var info = Command(args.ToArray());
+        info.RedirectStandardInput = true; // Closes with the tray. host.py then stops and cleans up.
+        await RunOperation("正在安装组件…", "安装失败。请检查网络或文件版本后重试。", info);
+        await Task.Run(() => Registration.UpdateSize());
     }
 
     async Task Pause()
@@ -509,13 +561,8 @@ internal sealed class Tray : Form
         var model = transferring;
         cancelling = true;
         manage.Enabled = false;
-        var info = Command(ModelArgs("cancel", model).ToArray());
-        info.EnvironmentVariables.Remove("PHOTOMAP_AI_TOKEN");
-        try {
-            await Task.Run(() => {
-                using (var p = Process.Start(info)) { p.WaitForExit(); if (p.ExitCode != 0) throw new IOException(); }
-            });
-        } catch {
+        try { await Task.Run(() => ModelCli.Cancel(model)); }
+        catch {
             if (transferring == model) {
                 cancelling = false;
                 manage.Enabled = true;
@@ -528,7 +575,7 @@ internal sealed class Tray : Form
     {
         if (demo) { DesktopApp.Alert("预览不会下载或读取文件。"); return; }
         var model = specs[models.SelectedIndex];
-        var args = ModelArgs(download ? "download" : "import", model);
+        var args = new List<string> { download ? "download" : "import", model.task, model.modelName };
         if (!download) {
             using (var picker = new FolderBrowserDialog()) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
@@ -539,23 +586,101 @@ internal sealed class Tray : Form
         if (model.requiresAcceptance) args.Add("--accept-license");
         await RunOperation(download ? "正在下载…" : "正在导入…",
             download ? "请检查网络和可用空间，重新选择下载可继续。" : "请检查文件夹的版本、完整性与可用空间。",
-            args, model, importing: !download);
+            ModelCli.Command(args.ToArray()), model, importing: !download);
+    }
+
+    // The setup window again, at any time. It asks the tray to stop the service while the folder changes.
+    async Task OpenModels()
+    {
+        if (demo) { DesktopApp.Alert("预览不会读取本机的模型。"); return; }
+        busy = true;
+        UpdateState("正在读取模型…");
+        var plan = await Task.Run(() => ModelSetup.Pending(true));
+        busy = false;
+        UpdateState();
+        if (IsDisposed) return;
+        if (plan == null) { DesktopApp.Alert("无法读取模型清单，请重新运行安装程序。"); return; }
+        bool accelerated = Acceleration.Installed;
+        using (window = new ModelSetup(plan, Suspend, Resume)) window.ShowDialog(this);
+        window = null;
+        if (!accelerated && Acceleration.Installed && !running) device.SelectedIndex = Array.IndexOf(devices, "cuda");
+        startup.Checked = Shortcut.Exists(Shortcut.Startup);
+        if (!running) UpdateState(restart ? status.Text : null); else UpdateState();
+        restart = false;
+        await RefreshModels();
+    }
+
+    async Task<bool> Suspend()
+    {
+        restart = running;
+        if (!running) return true;
+        if (!DesktopApp.Ask("更改位置需要先停止本机服务，正在执行的任务会中断。继续？")) return false;
+        await Switch();
+        return !running;
+    }
+
+    // On the same device. The status shows a failed start as usual.
+    async Task Resume()
+    {
+        if (restart && !running) await Switch();
+        if (running) restart = false;
+    }
+
+    static Form active;
+
+    static void Run(Form form)
+    {
+        active = form;
+        Application.Run(form);
+    }
+
+    // The uninstaller has already asked. Anything still running stops here.
+    static void Terminate()
+    {
+        var tray = active as Tray;
+        if (tray != null) { tray.tray.Visible = false; tray.Stop(); }
+        Environment.Exit(0);
     }
 
     [STAThread]
     static int Main(string[] args)
     {
         Application.EnableVisualStyles();
-        bool demo = Array.IndexOf(args, "--preview") >= 0;
-        bool test = Array.IndexOf(args, "--smoke") >= 0;
+        Func<string, bool> has = flag => Array.IndexOf(args, flag) >= 0;
+        bool demo = has("--preview"), test = has("--smoke"), background = has("--background");
+        string device = args.FirstOrDefault(a => Regex.IsMatch(a, @"\A--device=(cpu|directml|cuda)\z"));
+        if (device != null) Environment.SetEnvironmentVariable("PHOTOMAP_AI_DEVICE", device.Substring(9));
         try {
-            using (var guard = demo ? null : File.Open(Path.Combine(DesktopApp.Root, ".installation"),
-                FileMode.Open, FileAccess.Read, FileShare.None))
-                Application.Run(new Tray(Array.IndexOf(args, "--compact") >= 0, demo, test,
-                    Array.IndexOf(args, "--start") >= 0));
+            FileStream guard = null;
+            try {
+                if (!demo) guard = File.Open(Path.Combine(DesktopApp.Root, ".installation"),
+                    FileMode.Open, FileAccess.Read, FileShare.None);
+            } catch (IOException) {
+                // Opening the Start menu shortcut again brings back the window that is already running.
+                if (!test && Signal.Set()) return 0;
+                throw;
+            }
+            using (guard)
+            using (demo || test ? null : Signal.Listen("", () => {
+                var form = active;
+                var tray = form as Tray;
+                form.BeginInvoke(new Action(() => {
+                    if (tray != null) { tray.Restore(); return; }
+                    form.Show();
+                    form.WindowState = FormWindowState.Normal;
+                    form.Activate();
+                }));
+            }))
+            using (demo || test ? null : Signal.Listen("-quit", () => active.BeginInvoke(new Action(Terminate)))) {
+                if (!demo && !test && !background) {
+                    var models = ModelSetup.Pending(has("--setup"));
+                    if (models != null) Run(new ModelSetup(models));
+                }
+                Run(new Tray(has("--compact"), demo, test, has("--start"), background));
+            }
             return Environment.ExitCode;
         } catch {
-            if (!test) DesktopApp.Alert("请检查托盘中是否已有实例，或重新运行安装程序。");
+            if (!test && !background) DesktopApp.Alert("请检查托盘中是否已有实例，或重新运行安装程序。");
             return 2;
         }
     }

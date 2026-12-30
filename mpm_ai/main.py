@@ -104,7 +104,7 @@ async def _inputs(request: Request) -> tuple[str, bytes | str]:
 def create_app(
     settings: Settings, *, adapters: Iterable[Adapter] | None = None, store: ModelStore | None = None
 ) -> FastAPI:
-    store = store if store is not None else open_store(settings.home / "models")
+    store = store if store is not None else open_store(settings.home)
     scheduler = Scheduler(settings, store, adapters)
 
     @asynccontextmanager

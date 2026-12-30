@@ -27,7 +27,7 @@ def check(path: Path, *, directory: bool = False) -> os.stat_result | None:
     return info
 
 
-def directory(path: Path, *, create: bool = False) -> bool:
+def directory(path: Path, *, create: bool = False, private: bool = True) -> bool:
     # Check every component before entering it. Includes the configured root and
     # import source, not just the last component of a nested manifest path.
     if ".." in path.parts:
@@ -36,7 +36,9 @@ def directory(path: Path, *, create: bool = False) -> bool:
         if check(parent, directory=True) is None:
             if not create:
                 return False
-            parent.mkdir(mode=0o700, exist_ok=True)
+            # On Windows 0o700 shuts out every other account, including the same person's
+            # after Windows has been installed again. A chosen folder inherits its permissions.
+            parent.mkdir(mode=0o700 if private else 0o777, exist_ok=True)
             if check(parent, directory=True) is None:
                 raise StoreError("unsafe_path")
     return True

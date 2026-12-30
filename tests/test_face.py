@@ -37,7 +37,11 @@ def test_discovery_and_import_only_identity() -> None:
     assert (SPEC.task, SPEC.model_name, SPEC.revision) == tuple(manifest[k] for k in ("task", "modelName", "revision"))
     assert manifest["requiresAcceptance"] is True
     assert "non-commercial research" in manifest["license"]
-    assert all("url" not in item for item in manifest["files"])
+    pin = f"{manifest['source']}/resolve/{SPEC.revision}/"
+    assert [item["url"] for item in manifest["files"]] == [
+        pin + "detection/model.onnx",
+        pin + "recognition/model.onnx",
+    ]
     assert [item["path"] for item in manifest["files"]] == ["det_10g.onnx", "w600k_r50.onnx"]
     assert (SPEC.dimension, SPEC.normalization) == (512, "none")
 

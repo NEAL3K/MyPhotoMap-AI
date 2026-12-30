@@ -159,7 +159,7 @@ def service_files(runtime):
     source = runtime.parent / "build-source"
     (source / "windows").mkdir(parents=True)
     (source / "requirements").mkdir()
-    for name in ("Setup.cs", "Tray.cs", "Windows.cs", "build.py"):
+    for name in ("Setup.cs", "Tray.cs", "Models.cs", "Uninstall.cs", "Windows.cs", "icon.ico", "build.py"):
         shutil.copyfile(HERE / name, source / "windows" / name)
     tracked_pins = subprocess.check_output(["git", "ls-files", "-z", "requirements/*.txt"], cwd=REPO).decode()
     for pin in tracked_pins.split("\0"):
@@ -181,7 +181,10 @@ def compile_ui(tmp, kit, compiler):
         "System.Windows.Forms",
         "System.Web.Extensions",
     ]
-    for output, source in ((kit / "Setup.exe", "Setup.cs"), (kit / "files/MyPhotoMap AI.exe", "Tray.cs")):
+    for output, *sources in (
+        (kit / "Setup.exe", "Setup.cs", "Uninstall.cs"),
+        (kit / "files/MyPhotoMap AI.exe", "Tray.cs", "Models.cs"),
+    ):
         subprocess.run(
             [
                 tmp / "tasks/net472/csc.exe",
@@ -193,10 +196,11 @@ def compile_ui(tmp, kit, compiler):
                 "/platform:x64",
                 "/target:winexe",
                 "/codepage:65001",
+                "/win32icon:" + str(HERE / "icon.ico"),
                 "/out:" + str(output),
                 *["/reference:" + str(framework / (ref + ".dll")) for ref in references],
                 HERE / "Windows.cs",
-                HERE / source,
+                *[HERE / source for source in sources],
             ],
             check=True,
         )

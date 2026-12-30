@@ -1,0 +1,32 @@
+{
+  "task": "clip",
+  "modelName": "siglip2-b16-224-fp16",
+  "revision": "dedd1e35000301332db9d8d769b3c0f9d5af72ad",
+  "source": "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/tree/dedd1e35000301332db9d8d769b3c0f9d5af72ad",
+  "license": "Apache-2.0",
+  "requiresAcceptance": false,
+  "redirectHosts": [
+    "us.aws.cdn.hf.co",
+    "cas-bridge.xethub.hf.co"
+  ],
+  "files": [
+    {
+      "path": "tokenizer.json",
+      "size": 34363039,
+      "sha256": "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
+      "url": "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/tokenizer.json"
+    },
+    {
+      "path": "onnx/vision_model_fp16.onnx",
+      "size": 186039516,
+      "sha256": "a1959f7bd3993a607e48839f6d01e25b876fe76afda301b028b78eef68aabd95",
+      "url": "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/vision_model_fp16.onnx"
+    },
+    {
+      "path": "onnx/text_model_fp16.onnx",
+      "size": 564862230,
+      "sha256": "711da56ada0a4aa11c7dd3320df741081a3cae4f0ae1b5e5c6d5b294738d0eb0",
+      "url": "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/text_model_fp16.onnx"
+    }
+  ]
+}

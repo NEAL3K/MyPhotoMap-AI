@@ -89,8 +89,9 @@ Append separate requirements files for adapter-specific dependencies.
   predict(payload, options) receives a PIL RGB image or str and a dict keyed by supplied
   slot name with options in wire casing, e.g. `{"textual":{}}`. Return the task value
   only using JSON primitives per wire format. Raise on any failure.
-- File manager provides `mpm_ai.model_store.create_store(root: Path) -> ModelStore`
-  where root is PHOTOMAP_AI_HOME/models. ready(spec) is cheap and local, resolve(spec)
+- File manager provides `mpm_ai.model_store.open_home(home: Path) -> ModelStore`
+  where home is PHOTOMAP_AI_HOME. It uses the models folder the user chose, otherwise
+  home/models. `create_store(root)` opens a given models folder. ready(spec) is cheap and local, resolve(spec)
   returns the verified immutable model directory or raises FileNotFoundError. No network
   during inference. Agree on filenames and revision per spec with the adapter owners.
 - Core exposes `mpm_ai.main.create_app(settings, *, adapters=None, store=None)` and

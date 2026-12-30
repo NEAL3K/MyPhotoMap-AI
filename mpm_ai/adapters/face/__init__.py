@@ -1,4 +1,4 @@
-"""Offline-only InsightFace buffalo_l pair. Discovery never imports the inference stack."""
+"""InsightFace buffalo_l pair. Discovery never imports the inference stack."""
 
 from pathlib import Path
 

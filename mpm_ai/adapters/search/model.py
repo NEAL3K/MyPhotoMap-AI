@@ -74,14 +74,25 @@ class SearchModel:
         main = self._session(f"onnx/model_{variant}.onnx")
         return main.run(["sentence_embedding"], feed)[0]
 
+    def _siglip_ids(self, payload: str, filename: str) -> list[int]:
+        text = " ".join(payload.split()).translate(_PUNCTUATION).lower()
+        if not text.strip():
+            raise Failure(400, "invalid_input")
+        ids = self._encode(text, filename)
+        # Preserve EOS when truncating the 64-position input.
+        return ids[:63] + [1] if len(ids) > 64 else ids + [0] * (64 - len(ids))
+
+    def _siglip_fp16(self, payload: Image.Image | str) -> object:
+        if isinstance(payload, str):
+            ids = np.asarray([self._siglip_ids(payload, "tokenizer.json")], dtype=np.int64)
+            return self._session("onnx/text_model_fp16.onnx").run(["pooler_output"], {"input_ids": ids})[0]
+        rgb = _rgb224(payload).astype(np.float32)
+        pixels = np.ascontiguousarray((rgb / 127.5 - 1).transpose(2, 0, 1)[None])
+        return self._session("onnx/vision_model_fp16.onnx").run(["pooler_output"], {"pixel_values": pixels})[0]
+
     def _siglip(self, payload: Image.Image | str) -> object:
         if isinstance(payload, str):
-            text = " ".join(payload.split()).translate(_PUNCTUATION).lower()
-            if not text.strip():
-                raise Failure(400, "invalid_input")
-            ids = self._encode(text, "textual/tokenizer.json")
-            # Preserve EOS when truncating the 64-position Immich v2 input.
-            ids = ids[:63] + [1] if len(ids) > 64 else ids + [0] * (64 - len(ids))
+            ids = self._siglip_ids(payload, "textual/tokenizer.json")
             feed = {"text": np.asarray([ids], dtype=np.int32)}
             return self._session("textual/model.onnx").run(["text_embedding"], feed)[0]
         return self._session("visual/model.onnx").run(["image_embedding"], {"image": _rgb224(payload)[None]})[0]
@@ -129,6 +140,8 @@ class SearchModel:
                 result = self._gemma(payload, _GEMMA_VARIANTS[name])
             elif name == "siglip2-b16-224":
                 result = self._siglip(payload)
+            elif name == "siglip2-b16-224-fp16":
+                result = self._siglip_fp16(payload)
             elif name == "chinese-clip-b16-rgb":
                 result = self._chinese_clip(payload)
             else:

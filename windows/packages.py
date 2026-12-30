@@ -5,6 +5,7 @@ import json
 import shutil
 import ssl
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -38,6 +39,20 @@ def profile_name(device):
 def space(path, size):
     if shutil.disk_usage(path).free < size + 32 * 1024 * 1024:
         raise OSError(28, "Insufficient space")
+
+
+def patiently(operation):
+    # Antivirus or a program that is just ending may hold a file for a moment.
+    for _ in range(40):
+        try:
+            return operation()
+        except PermissionError:
+            time.sleep(0.25)
+    return operation()
+
+
+def move_new(stage, target):
+    return patiently(lambda: stage.rename(target))
 
 
 def checked(path, item):
@@ -112,20 +127,22 @@ def unpack(wheel, dest):
 def plain(path):
     # Never follow a symlink, junction, mount point or other reparse point.
     if getattr(path.lstat(), "st_file_attributes", 0) & 0x400 or path.is_symlink():
-        raise ValueError("Unexpected link")
+        raise Stranger(path)
     return path
 
 
-def inventory(root):
+def contents(root):
+    """Every file below. Refuses links."""
     plain(root)
-    result = {}
     for directory, folders, files in root.walk(on_error=raise_error):
         for name in folders:
             plain(directory / name)
         for name in files:
-            path = plain(directory / name)
-            result[path.relative_to(root).as_posix()] = digest(path)
-    return result
+            yield plain(directory / name)
+
+
+def inventory(root):
+    return {path.relative_to(root).as_posix(): digest(path) for path in contents(root)}
 
 
 def raise_error(error):
@@ -135,6 +152,33 @@ def raise_error(error):
 def seal(root):
     data = json.dumps(inventory(root), sort_keys=True).encode("utf-8")
     (root / "contents.json").write_bytes(data)
+
+
+class Stranger(ValueError):
+    """A link, or a changed or unknown file. No folder that contains one is deleted."""
+
+    def __init__(self, path):
+        super().__init__("Unrecognized or modified files")
+        self.path = path
+
+
+def owned(root):
+    """The files still there, all of them ours. Some may be gone after an interrupted removal."""
+    actual = inventory(root)
+    listed = json.loads((root / "contents.json").read_bytes()) if actual.pop("contents.json", None) else {}
+    for name, sha in actual.items():
+        if listed.get(name) != sha:
+            raise Stranger(root / name)
+    return list(actual)
+
+
+def clear(root, files):
+    """Delete the files before their list, so that an interrupted removal can go on."""
+    for name in files:
+        patiently((root / name).unlink)
+    patiently(lambda: (root / "contents.json").unlink(missing_ok=True))
+    for folder, _, _ in root.walk(top_down=False):
+        patiently(folder.rmdir)
 
 
 def verify(root):

@@ -11,6 +11,7 @@ never evaluates repository code or reads a remote tokenizer. No weights ship her
 | `embeddinggemma-2-70-fp16` | [ONNX community](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0), paired `_fp16` graphs | `gemma2-rgb70-searchquery-v1`, 768 |
 | `embeddinggemma-2-70-q8` | Same revision, paired `_quantized` graphs | `gemma2-rgb70-searchquery-v1`, 768 |
 | `siglip2-b16-224` | [Immich v2 B/16](https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/tree/81999505043a05dbc3ff4c6ba9932d93a15216a4) | `siglip2-rgb224-canonical64-v1`, 768 |
+| `siglip2-b16-224-fp16` | [ONNX community](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/tree/dedd1e35000301332db9d8d769b3c0f9d5af72ad), paired `_fp16` graphs | `siglip2-rgb224-canonical64-v1`, 768 |
 | `chinese-clip-b16-rgb` | [Xenova FP32](https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/tree/f26904860903e70e050b8f48255e5f48401816e9), combined graph | `cnclip-rgb224-512-v1`, 512 |
 
 The Gemma conversion card and [Google reference](https://huggingface.co/google/embeddinggemma-2/tree/f9972ac22e696a105c482202646979e33e4b5a1e)
@@ -32,8 +33,13 @@ ORT DirectML 1.24.4, CUDA and CPU 1.32.0. A device names the selected provider.
 Some nodes may run on CPU, notably SigLIP2 attention on DirectML. Other GPUs,
 empty batches and other budgets have no equivalence claim here.
 
-The two remaining exports require the user's own authorized local files and
-confirmation. [timm SigLIP2](https://huggingface.co/timm/ViT-B-16-SigLIP2/tree/eee10eff6dd8cabae2d7f379d4e8cfcd352030aa)
+The ONNX community SigLIP2 card states Apache-2.0. Its FP16 pair takes the same
+input as the Immich export and matches its vectors closely, but keeps a separate
+identity and index. The `_int8` pair from that repository is not offered: it loses
+too much accuracy, and its dynamic quantization lets batch neighbours change a vector.
+
+`siglip2-b16-224` requires the user's own authorized local files and confirmation.
+Chinese CLIP downloads from the pinned Xenova revision, also after confirmation. [timm SigLIP2](https://huggingface.co/timm/ViT-B-16-SigLIP2/tree/eee10eff6dd8cabae2d7f379d4e8cfcd352030aa)
 states Apache-2.0. The Immich export lacks a separate license declaration.
 [OFA-Sys source](https://github.com/OFA-Sys/Chinese-CLIP/blob/31863c707501bf1605d36842f43deb78793dbc5d/MIT-LICENSE.txt)
 is MIT. Terms for the [Chinese CLIP weights](https://huggingface.co/OFA-Sys/chinese-clip-vit-base-patch16/tree/36e679e65c2a2fead755ae21162091293ad37834)

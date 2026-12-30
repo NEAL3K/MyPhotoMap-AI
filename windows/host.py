@@ -5,18 +5,64 @@ import argparse
 import ctypes
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
+from contextlib import suppress
 from pathlib import Path
 
-from packages import HERE, LOCK, obtain, plain, profile_name, seal, unpack
+from packages import HERE, LOCK, move_new, obtain, plain, profile_name, seal, unpack
 
 COMPONENTS = HERE.parent.parent / "components"
+CUDA_DRIVER = 13000
+# Installed size of the locked wheels, for the space check before a download.
+UNPACKED = {"cuda-c3c22d168ca47c18": 1_914_213_710}
 
 
 def wheels(device):
     return {k: v for k, v in LOCK.items() if v["group"] == device}
+
+
+def downloads(device):
+    """Verified wheels stay here until the component is complete, so a pause does not start over."""
+    return COMPONENTS / ("downloads-" + profile_name(device))
+
+
+def nvidia():
+    """Whether an NVIDIA card is present, and whether its driver can run the CUDA component."""
+    try:
+        cuda = ctypes.WinDLL("nvcuda.dll", winmode=0x800)
+        version, count = ctypes.c_int(), ctypes.c_int()
+        if cuda.cuInit(0) == 0 and cuda.cuDeviceGetCount(ctypes.byref(count)) == 0 and count.value:
+            return True, cuda.cuDriverGetVersion(ctypes.byref(version)) == 0 and version.value >= CUDA_DRIVER
+    except (OSError, AttributeError):
+        pass
+    # No usable CUDA driver. The display adapters still tell whether updating it would help.
+    adapter = (ctypes.c_uint32 * 210)()  # DISPLAY_DEVICEW, 840 bytes
+    index = 0
+    while True:
+        adapter[0] = ctypes.sizeof(adapter)
+        if not ctypes.windll.user32.EnumDisplayDevicesW(None, index, adapter, 0):
+            return False, False
+        if "VEN_10DE" in bytes(adapter).decode("utf-16-le", "ignore"):
+            return True, False
+        index += 1
+
+
+def status():
+    items = wheels("cuda")
+    card, driver = nvidia()
+    cache = downloads("cuda")
+    saved = [item["size"] for item in items.values() if (cache / item["url"].rsplit("/", 1)[1]).is_file()]
+    result = {
+        "card": card,
+        "driver": driver,
+        "bytes": sum(item["size"] for item in items.values()),
+        "downloadedBytes": sum(saved),
+        "unpackedBytes": UNPACKED[profile_name("cuda")],
+    }
+    print(json.dumps(result))
 
 
 def configure(device, profile):
@@ -33,7 +79,7 @@ def configure(device, profile):
         # Loading the CUDA provider directly skips ORT initialization.
         cuda = ctypes.WinDLL("nvcuda.dll", winmode=0x800)
         version = ctypes.c_int()
-        if cuda.cuDriverGetVersion(ctypes.byref(version)) != 0 or version.value < 13000:
+        if cuda.cuDriverGetVersion(ctypes.byref(version)) != 0 or version.value < CUDA_DRIVER:
             raise RuntimeError("Driver unavailable")
     elif device == "directml":
         d3d = ctypes.WinDLL("d3d12.dll", winmode=0x800)
@@ -58,10 +104,26 @@ def component(device, accepted, source=None):
     dest = plain(COMPONENTS) / profile_name(device)
     if dest.exists():
         raise FileExistsError("Component already installed")
+    cache = source or downloads(device)
+    if source is None:
+        cache.mkdir(exist_ok=True)
+        plain(cache)
+    try:
+        _component(device, dest, cache, offline=source is not None)
+        if source is None:
+            shutil.rmtree(cache)
+    finally:
+        if source is None:
+            with suppress(OSError):
+                cache.rmdir()  # only when nothing was saved
+
+
+def _component(device, dest, cache, offline):
     with tempfile.TemporaryDirectory(dir=COMPONENTS) as tmp:
         stage = Path(tmp) / "profile"
         stage.mkdir()
         items = wheels(device)
+        fetched = []
         total = sum(item["size"] for item in items.values())
         done = 0
 
@@ -69,15 +131,20 @@ def component(device, accepted, source=None):
             print(json.dumps({"downloadedBytes": done + count, "bytes": total}), flush=True)
 
         for item in items.values():
-            wheel = obtain(item, source or Path(tmp), offline=source is not None, progress=report)
-            unpack(wheel, stage)
+            try:
+                fetched.append(obtain(item, cache, offline=offline, progress=report))
+            except ValueError:
+                if not offline:
+                    # Never keep a damaged wheel, or every retry would fail on it.
+                    (cache / item["url"].rsplit("/", 1)[1]).unlink(missing_ok=True)
+                raise
             done += item["size"]
             report(0)
-            if source is None:
-                wheel.unlink()
+        for wheel in fetched:
+            unpack(wheel, stage)
         (stage / "sources.json").write_text(json.dumps(items, sort_keys=True), "utf-8")
         seal(stage)
-        stage.rename(dest)
+        move_new(stage, dest)
 
 
 def supervise():
@@ -123,12 +190,18 @@ def contain_workers():
 
 def run():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["component", "serve", "probe"])
+    parser.add_argument("action", choices=["component", "serve", "probe", "status"])
     parser.add_argument("--accept-license", action="store_true")
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--supervised", action="store_true", help="stop cleanly when stdin closes")
     args = parser.parse_args()
     device = os.environ.get("PHOTOMAP_AI_DEVICE", "cpu")
+    if args.action == "status":
+        status()
+        return
     if args.action == "component":
+        if args.supervised:
+            supervise()
         component(device, args.accept_license, args.source)
         return
     if device not in {"cpu", "directml", "cuda"}:
