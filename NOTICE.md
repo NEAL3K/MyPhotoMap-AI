@@ -27,6 +27,6 @@ sources.json and third-party.json alongside this notice for the runtime
 licenses and origins.
 
 The complete corresponding source is this public repository. Each package
-records its source commit in files/revision.txt. For release v0.1.0 that is the
-commit tagged v0.1.0:
-https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.1.0
+records its source commit in files/revision.txt. For release v0.2.0 that is the
+commit tagged v0.2.0:
+https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.2.0

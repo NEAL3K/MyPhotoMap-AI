@@ -2,7 +2,7 @@
 
 MyPhotoMap AI 是给 MyPhotoMap 计算搜图向量、照片文字和人脸特征的本机推理服务。照片库、分析范围、索引和人工整理都由 MyPhotoMap 管理。本服务只处理 MyPhotoMap 后端发来的单张图片或一段文字，不读取图库。
 
-本页对应 v0.1.0，服务版本 0.1.0，协议 1。接口细节见 [PROTOCOL-v1.md](../PROTOCOL-v1.md)，上游来源与改动见 [NOTICE.md](../NOTICE.md)，安装包内的许可与来源索引见 [windows/COMPONENTS.md](../windows/COMPONENTS.md)。
+本页对应 v0.2.0，服务版本 0.2.0，协议 1。接口细节见 [PROTOCOL-v1.md](../PROTOCOL-v1.md)，上游来源与改动见 [NOTICE.md](../NOTICE.md)，安装包内的许可与来源索引见 [windows/COMPONENTS.md](../windows/COMPONENTS.md)。
 
 目录：
 
@@ -27,7 +27,7 @@ MyPhotoMap AI 是给 MyPhotoMap 计算搜图向量、照片文字和人脸特征
 
 ## 1. 下载与四类内容
 
-安装包在 [GitHub Releases](https://github.com/NEAL3K/MyPhotoMap-AI/releases/latest) 下载，文件名是 `MyPhotoMap-AI-0.1.0-windows-x64.zip`。它对应的源码是 tag [`v0.1.0`](https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.1.0)。`Setup.exe` 和托盘程序没有数字签名。
+安装包在 [GitHub Releases](https://github.com/NEAL3K/MyPhotoMap-AI/releases/latest) 下载，文件名是 `MyPhotoMap-AI-0.2.0-windows-x64.zip`。它对应的源码是 tag [`v0.2.0`](https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.2.0)。`Setup.exe` 和托盘程序没有数字签名。
 
 服务分成四类内容，来源、许可和获取方式各不相同，不要混为一谈：
 
@@ -49,7 +49,7 @@ MyPhotoMap AI 是给 MyPhotoMap 计算搜图向量、照片文字和人脸特征
 
 ## 3. 安装与首次启动
 
-1. 从 [Release](https://github.com/NEAL3K/MyPhotoMap-AI/releases/latest) 下载 `MyPhotoMap-AI-0.1.0-windows-x64.zip`，完整解压到一个普通文件夹。解压后有一个 `MyPhotoMap-AI` 文件夹，里面是 `Setup.exe` 和 `files` 文件夹，两者必须放在一起。
+1. 从 [Release](https://github.com/NEAL3K/MyPhotoMap-AI/releases/latest) 下载 `MyPhotoMap-AI-0.2.0-windows-x64.zip`，完整解压到一个普通文件夹。解压后有一个 `MyPhotoMap-AI` 文件夹，里面是 `Setup.exe` 和 `files` 文件夹，两者必须放在一起。
 2. 运行 `Setup.exe`，点「安装」。安装只针对当前 Windows 用户，不注册系统服务。
 3. 安装程序先按包内清单逐个核对文件的 SHA-256，检查剩余空间，复制到暂存目录后再次核对并自检，全部通过后才切换为当前版本，并添加开始菜单快捷方式和「设置 → 应用」里的入口。
 4. 随后打开「下载模型」窗口。选好后点「同意并下载」，或点「以后再说」。关闭这个窗口后打开托盘窗口。安装完可以删掉解压的文件夹；要升级或回退时才再用到安装包。
@@ -368,7 +368,7 @@ MyPhotoMap 0.5.0 已接入本服务。开发接入时，在全新安装的发布
 
 ### 14.1 模块
 
-服务由以下 PR 组成，tag `v0.1.0` 已包含全部模块：
+服务由以下 PR 组成，tag `v0.2.0` 已包含全部模块：
 
 | PR | 内容 |
 | --- | --- |
@@ -385,7 +385,7 @@ MyPhotoMap 0.5.0 已接入本服务。开发接入时，在全新安装的发布
 ### 14.2 构建条件
 
 - Windows x64，64 位 CPython 3.13，.NET Framework 4.8，Git。
-- 源码是一个集齐所有模块的 Git 提交，例如 tag `v0.1.0`：服务核心、模型存储、三个插件（含各自的 `requirements` 文件和模型清单）和 `windows` 目录。
+- 源码是一个集齐所有模块的 Git 提交，例如 tag `v0.2.0`：服务核心、模型存储、三个插件（含各自的 `requirements` 文件和模型清单）和 `windows` 目录。
 - **工作区不能有未提交的改动。** 构建从工作区复制受 Git 管理的文件，却把当前提交记为包的版本，有改动时包内文件与记录的版本对不上。
 - 依赖选择规则：构建读取基础依赖和每个插件的 `requirements` 文件，每个版本都必须与 `windows\wheels.lock.json` 一致，插件不能自选 ONNX Runtime。新增或升级依赖时要先复核来源和许可，再更新锁文件。
 
@@ -394,7 +394,7 @@ MyPhotoMap 0.5.0 已接入本服务。开发接入时，在全新安装的发布
 ```powershell
 git clone https://github.com/NEAL3K/MyPhotoMap-AI.git
 cd MyPhotoMap-AI
-git checkout v0.1.0
+git checkout v0.2.0
 py -3.13 -m venv .venv
 .venv/Scripts/python windows/build.py            # 首次：联网下载并校验固定的构建输入到 .local/cache
 .venv/Scripts/python windows/build.py --offline  # 只用缓存构建，缺文件或校验不符即失败
@@ -402,7 +402,7 @@ py -3.13 -m venv .venv
 
 - 首次构建只从 python.org、NuGet 和 PyPI 文件服务器下载 CPython 嵌入版、Roslyn 编译器和锁文件中的全部基础 wheel，不跟随跳转，逐个核对字节数和 SHA-256。也可以把这些文件以原文件名从可信来源复制到缓存目录，再直接离线构建。
 - 构建不会下载模型或 GPU 组件，也不需要接受任何模型或组件条款。不要在构建或核对时代为确认这些条款。
-- 输出 `dist\MyPhotoMap-AI-<提交前 10 位>-windows-x64.zip` 和同名 `.zip.sha256`。Release 里的文件改用版本号命名，例如 `MyPhotoMap-AI-0.1.0-windows-x64.zip`。可用 `--cache` 和 `--out` 改缓存和输出目录。
+- 输出 `dist\MyPhotoMap-AI-<提交前 10 位>-windows-x64.zip` 和同名 `.zip.sha256`。Release 里的文件改用版本号命名，例如 `MyPhotoMap-AI-0.2.0-windows-x64.zip`。可用 `--cache` 和 `--out` 改缓存和输出目录。
 
 ### 14.4 构建后核对
 
@@ -415,7 +415,7 @@ py -3.13 -m venv .venv
 
 ### 14.5 发布
 
-1. 在要发布的提交上打 tag，例如 `v0.1.0`，并推送到 GitHub。
+1. 在要发布的提交上打 tag，例如 `v0.2.0`，并推送到 GitHub。
 2. 在这个 tag 上、工作区没有改动时，按第 14.3 和 14.4 节构建并核对。确认 `files\revision.txt` 记录的就是这个 tag 的提交。
 3. 确认包内没有模型、GPU 运行库、凭据和个人路径。模型和 GPU 组件仍由用户在本机自己下载，条款由用户自己确认。
 4. 把 ZIP 改名为 `MyPhotoMap-AI-<版本>-windows-x64.zip`，上传到这个 tag 的 Release。

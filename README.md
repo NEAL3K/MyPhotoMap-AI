@@ -11,10 +11,10 @@ MyPhotoMap AI 帮 [MyPhotoMap](https://github.com/NEAL3K/MyPhotoMap) 看懂你�
 
 ## 安装
 
-1. 从 [Releases](https://github.com/NEAL3K/MyPhotoMap-AI/releases/latest) 下载 `MyPhotoMap-AI-0.1.0-windows-x64.zip`。
+1. 从 [Releases](https://github.com/NEAL3K/MyPhotoMap-AI/releases/latest) 下载 `MyPhotoMap-AI-0.2.0-windows-x64.zip`。
 2. 解压，运行 `MyPhotoMap-AI` 文件夹里的 `Setup.exe`，点「安装」。
 3. 在「下载模型」窗口选好模型，点「同意并下载」。
-4. 在 MyPhotoMap AI 窗口点「启动」。MyPhotoMap 0.5.0 会自动连接。
+4. 在 MyPhotoMap AI 窗口点「启动」。MyPhotoMap 0.5.1 会自动连接。
 
 ## 文档
 
