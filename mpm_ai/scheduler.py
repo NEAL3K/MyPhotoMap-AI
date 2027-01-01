@@ -9,9 +9,17 @@ from .config import Settings
 from .contracts import Adapter, Device, ModelSpec, ModelStore, discover
 from .errors import Failure
 from .pipeline import Entry
-from .runtime import available
+from .runtime import available, cuda_memory_gb
 from .schemas import InferenceResponse
 from .worker import Worker
+
+
+class Residency:
+    """Per-request state survives a failed retry so HTTP can report the downgrade."""
+
+    def __init__(self, requested: bool):
+        self.requested = requested
+        self.shared = False
 
 
 class Scheduler:
@@ -33,6 +41,7 @@ class Scheduler:
                 raise ValueError("invalid or duplicate model specification")
             self.registry[key] = adapter
         self.supported = available(settings.device)
+        self.gpu_memory = cuda_memory_gb() if self.supported and settings.device == "cuda" else None
         self.lock = asyncio.Lock()
         self.resident: dict[ModelSpec, Worker] = {}
         self.actual: dict[ModelSpec, Device | None] = {}
@@ -50,6 +59,8 @@ class Scheduler:
         device = self.settings.device
         return {
             "protocolVersion": 1,
+            "gpuResidency": self.supported and device == "cuda",
+            **({"gpuMemoryGb": self.gpu_memory} if self.gpu_memory is not None else {}),
             "serviceVersion": __version__,
             "features": sorted({task for task, _ in self.registry}),
             "models": [
@@ -90,7 +101,11 @@ class Scheduler:
             self._expire(spec)
         await self._drain()
 
-    async def _run(self, adapter: Adapter, entry: Entry, payload: bytes | str) -> dict[str, Any]:
+    async def release(self) -> None:
+        async with self.lock:
+            await self.close()
+
+    async def _run(self, adapter: Adapter, entry: Entry, payload: bytes | str, shared: bool) -> dict[str, Any]:
         spec = adapter.spec
         device = self.settings.device
         if not self.supported or device not in spec.devices:
@@ -99,13 +114,18 @@ class Scheduler:
             self._expire(spec)
             raise Failure(503, "model_missing")
 
+        # Text search can borrow the resident visual model without evicting its peers.
+        reuse_search = isinstance(payload, str) and spec in self.resident
+        if not shared and device != "cpu" and not reuse_search:
+            for other in self.resident.keys() - {spec}:
+                self._expire(other)
         if handle := self.expiry.pop(spec, None):
             handle.cancel()
+        await self._drain()
         if spec not in self.resident:
-            # One GPU model at a time. Keep at most two CPU models, least recently used first.
-            if len(self.resident) >= (2 if device == "cpu" else 1):
+            if not shared and device == "cpu" and len(self.resident) >= 2:
                 self._expire(next(iter(self.resident)))
-            await self._drain()
+                await self._drain()
             try:
                 directory = await asyncio.to_thread(self.store.resolve, spec)
             except FileNotFoundError:
@@ -130,7 +150,9 @@ class Scheduler:
         self.actual[spec] = result["device"]
         return result
 
-    async def predict(self, entries: list[Entry], payload: bytes | str) -> tuple[InferenceResponse, Device | None]:
+    async def predict(
+        self, entries: list[Entry], payload: bytes | str, mode: Residency
+    ) -> tuple[InferenceResponse, Device | None]:
         try:
             adapters = [self.registry[(entry.task, entry.model_name)] for entry in entries]
         except KeyError:
@@ -138,12 +160,21 @@ class Scheduler:
         response: InferenceResponse = {}
         verified = True
         async with self.lock:
+            mode.shared = mode.requested and isinstance(payload, bytes) and self.settings.device == "cuda"
+            if mode.shared:
+                enabled = {adapter.spec for adapter in adapters}
+                for spec in self.resident.keys() - enabled:
+                    self._expire(spec)
             for entry, adapter in zip(entries, adapters, strict=True):
                 for attempt in range(2):
                     try:
-                        result = await self._run(adapter, entry, payload)
+                        result = await self._run(adapter, entry, payload, mode.shared)
                         break
                     except Failure as exc:
+                        if mode.shared and exc.code in {"out_of_memory", "worker_exited", "device_unavailable"}:
+                            mode.shared = False
+                            await self.close()
+                            continue
                         if exc.code == "device_unavailable":
                             self.failed_devices.add(adapter.spec)
                         if exc.code != "out_of_memory" or attempt:

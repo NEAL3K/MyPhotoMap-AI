@@ -276,3 +276,58 @@ def test_disconnect_cancels_inference(tmp_path: Path) -> None:
         assert (tmp_path / "active").exists()
         wait_for(lambda: not status(client)["loaded"])
         assert post(client).status_code == 200
+
+
+def test_shared_cuda_residency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mpm_ai.errors import Failure
+
+    loads: list[str] = []
+    active: set[str] = set()
+    fail_once = False
+
+    class FakeWorker:
+        def __init__(self, spec: ModelSpec, *args: Any):
+            self.task = spec.task
+            active.add(self.task)
+            loads.append(self.task)
+
+        def exchange(self, *args: Any) -> dict[str, Any]:
+            nonlocal fail_once
+            if fail_once and self.task == "ocr":
+                fail_once = False
+                raise Failure(503, "out_of_memory")
+            return dict(device="cuda", width=12, height=8, value=[])
+
+        def close(self, force: bool = False) -> None:
+            active.remove(self.task)
+
+    monkeypatch.setattr("mpm_ai.scheduler.available", lambda device: True)
+    monkeypatch.setattr("mpm_ai.scheduler.Worker", FakeWorker)
+    (tmp_path / "ok").touch()
+    header = "X-PhotoMap-AI-Residency"
+    entries = json.dumps(json.loads(VISUAL) | json.loads(READ) | json.loads(FACES))
+    with running(tmp_path, device="cuda", idle_seconds=1) as client:
+        assert client.get("/v1/capabilities").json()["gpuResidency"] and not active
+        client.headers[header] = "shared"
+        assert image(client, entries).headers[header] == "shared"
+        assert active == {"clip", "ocr", "facial-recognition"}
+        del client.headers[header]
+        search = post(client)
+        assert search.is_success and header not in search.headers
+        client.headers[header] = "shared"
+        assert image(client, entries).is_success
+        assert loads == ["clip", "ocr", "facial-recognition"]
+        assert client.post("/v1/release").is_success and not active
+        assert image(client, entries).is_success
+        assert image(client, READ).is_success and active == {"ocr"}
+        fail_once = True
+        result = image(client, entries)
+        assert result.is_success and result.headers[header] == "fallback"
+        assert active == {"facial-recognition"}
+        assert image(client, entries).is_success
+        del client.headers[header]
+        assert header not in image(client, VISUAL).headers and active == {"clip"}
+        assert client.post("/v1/release").json() == {"released": True} and not active
+        client.headers[header] = "shared"
+        assert image(client, entries).is_success
+        wait_for(lambda: not active)
