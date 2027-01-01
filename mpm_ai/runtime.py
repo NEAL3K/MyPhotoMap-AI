@@ -16,6 +16,28 @@ def available(device: Device) -> bool:
         return False
 
 
+def probe_cuda() -> tuple[bool, float | None]:
+    """Query ORT's default visible CUDA ordinal without creating a model session."""
+    import ctypes
+    import sys
+
+    try:
+        driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+        device = ctypes.c_int()
+        size = ctypes.c_size_t()
+        if driver.cuInit(0) or driver.cuDeviceGet(ctypes.byref(device), 0):
+            return False, None
+    except (AttributeError, OSError):
+        return False, None
+
+    try:
+        if driver.cuDeviceTotalMem_v2(ctypes.byref(size), device) or not size.value:
+            return True, None
+        return True, size.value / (1 << 30)
+    except (AttributeError, OSError):
+        return True, None
+
+
 class OrtRuntime:
     def __init__(self, device: Device):
         self.device = device

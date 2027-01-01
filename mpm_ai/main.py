@@ -16,8 +16,9 @@ from .config import Settings
 from .contracts import Adapter, ModelStore, _optional, open_store
 from .errors import Failure
 from .pipeline import get_entries
-from .scheduler import Scheduler
+from .scheduler import Residency, Scheduler
 
+RESIDENCY = "X-PhotoMap-AI-Residency"
 MAX_BODY = 16 * 1024 * 1024
 MAX_FIELD = 16 * 1024
 
@@ -128,6 +129,11 @@ def create_app(
     def capabilities() -> dict[str, Any]:
         return scheduler.capabilities()
 
+    @app.post("/v1/release")
+    async def release() -> dict[str, bool]:
+        await scheduler.release()
+        return {"released": True}
+
     active = 0
 
     @app.post("/predict")
@@ -136,12 +142,13 @@ def create_app(
         if active >= settings.max_requests:
             return JSONResponse({"detail": "busy"}, 429)
         active += 1
+        mode = Residency(request.headers.get(RESIDENCY) == "shared")
         try:
             async with asyncio.timeout(settings.timeout_seconds):
                 raw, payload = await _inputs(request)
                 entries = get_entries(raw, text=isinstance(payload, str))
                 # Once the full body is consumed the next ASGI event is disconnect.
-                job = asyncio.create_task(scheduler.predict(entries, payload))
+                job = asyncio.create_task(scheduler.predict(entries, payload, mode))
                 disconnect = asyncio.ensure_future(request.receive())
                 try:
                     await asyncio.wait((job, disconnect), return_when=asyncio.FIRST_COMPLETED)
@@ -152,8 +159,14 @@ def create_app(
                     disconnect.cancel()
                     job.cancel()
                     await asyncio.gather(job, disconnect, return_exceptions=True)
-                headers: dict[str, str] = {"X-PhotoMap-AI-Device": device} if device is not None else {}
-                headers["Cache-Control"] = "no-store"
+                headers = {"Cache-Control": "no-store"}
+                if mode.fallback_reason:
+                    headers[RESIDENCY] = "fallback"
+                    headers["X-PhotoMap-AI-Fallback-Reason"] = mode.fallback_reason
+                elif mode.shared:
+                    headers[RESIDENCY] = "shared"
+                if device is not None:
+                    headers["X-PhotoMap-AI-Device"] = device
                 return JSONResponse(result, headers=headers)
         except Failure as exc:
             return JSONResponse({"detail": exc.code}, exc.status)
