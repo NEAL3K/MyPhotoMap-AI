@@ -278,56 +278,148 @@ def test_disconnect_cancels_inference(tmp_path: Path) -> None:
         assert post(client).status_code == 200
 
 
-def test_shared_cuda_residency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+RESIDENCY = "X-PhotoMap-AI-Residency"
+REASON = "X-PhotoMap-AI-Fallback-Reason"
+ALL_TASKS = json.dumps(json.loads(VISUAL) | json.loads(READ) | json.loads(FACES))
+
+
+class CudaProbe:
+    def __init__(self) -> None:
+        self.loads: list[str] = []
+        self.active: set[str] = set()
+        self.calls: list[str] = []
+        self.errors: list[str] = []
+        self.started = threading.Event()
+        self.resume = threading.Event()
+        self.resume.set()
+
+
+@pytest.fixture
+def cuda(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CudaProbe:
     from mpm_ai.errors import Failure
 
-    loads: list[str] = []
-    active: set[str] = set()
-    fail_once = False
+    probe = CudaProbe()
 
     class FakeWorker:
         def __init__(self, spec: ModelSpec, *args: Any):
             self.task = spec.task
-            active.add(self.task)
-            loads.append(self.task)
+            probe.active.add(self.task)
+            probe.loads.append(self.task)
 
         def exchange(self, *args: Any) -> dict[str, Any]:
-            nonlocal fail_once
-            if fail_once and self.task == "ocr":
-                fail_once = False
-                raise Failure(503, "out_of_memory")
+            probe.calls.append(self.task)
+            probe.started.set()
+            assert probe.resume.wait(5)
+            if self.task == "ocr" and probe.errors:
+                code = probe.errors.pop(0)
+                raise Failure(500 if code == "inference_failed" else 503, code)
             return dict(device="cuda", width=12, height=8, value=[])
 
         def close(self, force: bool = False) -> None:
-            active.remove(self.task)
+            probe.active.remove(self.task)
 
     monkeypatch.setattr("mpm_ai.scheduler.available", lambda device: True)
+    monkeypatch.setattr("mpm_ai.scheduler.probe_cuda", lambda: (True, 15.875))
     monkeypatch.setattr("mpm_ai.scheduler.Worker", FakeWorker)
     (tmp_path / "ok").touch()
-    header = "X-PhotoMap-AI-Residency"
-    entries = json.dumps(json.loads(VISUAL) | json.loads(READ) | json.loads(FACES))
+    return probe
+
+
+def test_shared_cuda_residency(tmp_path: Path, cuda: CudaProbe) -> None:
+    without_ocr = json.dumps(json.loads(VISUAL) | json.loads(FACES))
     with running(tmp_path, device="cuda", idle_seconds=1) as client:
-        assert client.get("/v1/capabilities").json()["gpuResidency"] and not active
-        client.headers[header] = "shared"
-        assert image(client, entries).headers[header] == "shared"
-        assert active == {"clip", "ocr", "facial-recognition"}
-        del client.headers[header]
-        search = post(client)
-        assert search.is_success and header not in search.headers
-        client.headers[header] = "shared"
-        assert image(client, entries).is_success
-        assert loads == ["clip", "ocr", "facial-recognition"]
-        assert client.post("/v1/release").is_success and not active
-        assert image(client, entries).is_success
-        assert image(client, READ).is_success and active == {"ocr"}
-        fail_once = True
-        result = image(client, entries)
-        assert result.is_success and result.headers[header] == "fallback"
-        assert active == {"facial-recognition"}
-        assert image(client, entries).is_success
-        del client.headers[header]
-        assert header not in image(client, VISUAL).headers and active == {"clip"}
-        assert client.post("/v1/release").json() == {"released": True} and not active
-        client.headers[header] = "shared"
-        assert image(client, entries).is_success
-        wait_for(lambda: not active)
+        caps = client.get("/v1/capabilities").json()
+        assert caps["gpuResidency"] and caps["gpuMemoryGb"] == 15.875 and not cuda.active
+        client.headers[RESIDENCY] = "shared"
+        for i in range(10):
+            result = image(client, without_ocr if i % 2 else ALL_TASKS)
+            assert result.headers[RESIDENCY] == "shared" and REASON not in result.headers
+            assert ("ocr" in result.json()) == (i % 2 == 0)
+        assert cuda.calls.count("ocr") == 5
+        del client.headers[RESIDENCY]
+        for response in (post(client), image(client, VISUAL), image(client, READ)):
+            assert response.is_success and RESIDENCY not in response.headers
+        client.headers[RESIDENCY] = "shared"
+        assert image(client, ALL_TASKS).is_success
+        assert cuda.loads == ["clip", "ocr", "facial-recognition"]
+        assert client.post("/v1/release").json() == {"released": True} and not cuda.active
+        del client.headers[RESIDENCY]
+        assert image(client, VISUAL).is_success and cuda.active == {"clip"}
+        assert image(client, READ).is_success and cuda.active == {"ocr"}
+        client.headers[RESIDENCY] = "shared"
+        assert image(client, ALL_TASKS).is_success
+        wait_for(lambda: not cuda.active)
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [("out_of_memory", "oom"), ("worker_exited", "worker-exit"), ("device_unavailable", "device-unavailable")],
+)
+def test_shared_fallback(tmp_path: Path, cuda: CudaProbe, code: str, reason: str) -> None:
+    with running(tmp_path, device="cuda") as client:
+        client.headers[RESIDENCY] = "shared"
+        cuda.errors = [code]
+        result = image(client, ALL_TASKS)
+        assert result.is_success and result.headers[RESIDENCY] == "fallback"
+        assert result.headers[REASON] == reason
+        assert cuda.calls == ["clip", "ocr", "ocr", "facial-recognition"]
+        assert cuda.active == {"facial-recognition"}
+
+
+def test_shared_errors(tmp_path: Path, cuda: CudaProbe) -> None:
+    with running(tmp_path, device="cuda") as client:
+        client.headers[RESIDENCY] = "shared"
+        text = post(client)
+        assert text.is_success and RESIDENCY not in text.headers and REASON not in text.headers
+        for errors, status_code in [
+            ([], 422),
+            (["inference_failed"], 500),
+            (["model_missing"], 503),
+            (["worker_exited", "out_of_memory"], 503),
+        ]:
+            cuda.errors = errors.copy()
+            result = image(client, ALL_TASKS if errors else "{}")
+            assert result.status_code == status_code and set(result.json()) == {"detail"}
+            assert RESIDENCY not in result.headers and REASON not in result.headers
+            assert not cuda.errors
+
+
+def test_release_waits_for_shared_inference(tmp_path: Path, cuda: CudaProbe, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mpm_ai.scheduler import Scheduler
+
+    entered = threading.Event()
+    release = Scheduler.release
+
+    async def observed(self: Scheduler) -> None:
+        entered.set()
+        await release(self)
+
+    monkeypatch.setattr(Scheduler, "release", observed)
+    with running(tmp_path, device="cuda") as client, ThreadPoolExecutor(2) as pool:
+        client.headers[RESIDENCY] = "shared"
+        cuda.resume.clear()
+        prediction = pool.submit(image, client, ALL_TASKS)
+        try:
+            assert cuda.started.wait(3)
+            unloading = pool.submit(client.post, "/v1/release")
+            assert entered.wait(3) and not unloading.done() and cuda.active == {"clip"}
+        finally:
+            cuda.resume.set()
+        assert prediction.result().is_success and unloading.result().is_success
+        assert not cuda.active
+
+
+def test_cuda_provider_without_device(tmp_path: Path, cuda: CudaProbe, monkeypatch: pytest.MonkeyPatch) -> None:
+    probes = []
+
+    def no_device() -> tuple[bool, None]:
+        probes.append(True)
+        return False, None
+
+    monkeypatch.setattr("mpm_ai.scheduler.probe_cuda", no_device)
+    with running(tmp_path, device="cuda") as client:
+        for _ in range(2):
+            caps = client.get("/v1/capabilities").json()
+            assert not caps["gpuResidency"] and "gpuMemoryGb" not in caps
+            assert not any(model["ready"] for model in caps["models"])
+        assert probes == [True] and not cuda.loads

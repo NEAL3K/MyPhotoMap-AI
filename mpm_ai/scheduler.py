@@ -9,17 +9,24 @@ from .config import Settings
 from .contracts import Adapter, Device, ModelSpec, ModelStore, discover
 from .errors import Failure
 from .pipeline import Entry
-from .runtime import available, cuda_memory_gb
+from .runtime import available, probe_cuda
 from .schemas import InferenceResponse
 from .worker import Worker
 
+FALLBACK_REASONS = {
+    "out_of_memory": "oom",
+    "worker_exited": "worker-exit",
+    "device_unavailable": "device-unavailable",
+}
+
 
 class Residency:
-    """Per-request state survives a failed retry so HTTP can report the downgrade."""
+    """Report a downgrade only when the entire request succeeds."""
 
     def __init__(self, requested: bool):
         self.requested = requested
         self.shared = False
+        self.fallback_reason: str | None = None
 
 
 class Scheduler:
@@ -41,7 +48,9 @@ class Scheduler:
                 raise ValueError("invalid or duplicate model specification")
             self.registry[key] = adapter
         self.supported = available(settings.device)
-        self.gpu_memory = cuda_memory_gb() if self.supported and settings.device == "cuda" else None
+        self.gpu_memory: float | None = None
+        if self.supported and settings.device == "cuda":
+            self.supported, self.gpu_memory = probe_cuda()
         self.lock = asyncio.Lock()
         self.resident: dict[ModelSpec, Worker] = {}
         self.actual: dict[ModelSpec, Device | None] = {}
@@ -105,7 +114,9 @@ class Scheduler:
         async with self.lock:
             await self.close()
 
-    async def _run(self, adapter: Adapter, entry: Entry, payload: bytes | str, shared: bool) -> dict[str, Any]:
+    async def _run(
+        self, adapter: Adapter, entry: Entry, payload: bytes | str, shared: bool, interactive: bool
+    ) -> dict[str, Any]:
         spec = adapter.spec
         device = self.settings.device
         if not self.supported or device not in spec.devices:
@@ -114,9 +125,12 @@ class Scheduler:
             self._expire(spec)
             raise Failure(503, "model_missing")
 
-        # Text search can borrow the resident visual model without evicting its peers.
-        reuse_search = isinstance(payload, str) and spec in self.resident
-        if not shared and device != "cpu" and not reuse_search:
+        if shared:
+            # A missing task may already be indexed on this image. Keep one model per task.
+            for other in list(self.resident):
+                if other.task == spec.task and other != spec:
+                    self._expire(other)
+        elif device != "cpu" and not (interactive and spec in self.resident):
             for other in self.resident.keys() - {spec}:
                 self._expire(other)
         if handle := self.expiry.pop(spec, None):
@@ -161,18 +175,16 @@ class Scheduler:
         verified = True
         async with self.lock:
             mode.shared = mode.requested and isinstance(payload, bytes) and self.settings.device == "cuda"
-            if mode.shared:
-                enabled = {adapter.spec for adapter in adapters}
-                for spec in self.resident.keys() - enabled:
-                    self._expire(spec)
+            interactive = len(entries) == 1 and entries[0].task in {"clip", "ocr"}
             for entry, adapter in zip(entries, adapters, strict=True):
                 for attempt in range(2):
                     try:
-                        result = await self._run(adapter, entry, payload, mode.shared)
+                        result = await self._run(adapter, entry, payload, mode.shared, interactive)
                         break
                     except Failure as exc:
-                        if mode.shared and exc.code in {"out_of_memory", "worker_exited", "device_unavailable"}:
+                        if mode.shared and exc.code in FALLBACK_REASONS:
                             mode.shared = False
+                            mode.fallback_reason = FALLBACK_REASONS[exc.code]
                             await self.close()
                             continue
                         if exc.code == "device_unavailable":

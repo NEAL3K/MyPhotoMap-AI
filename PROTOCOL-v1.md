@@ -25,25 +25,28 @@ CPU. A client requiring a specific device must check this header before using th
 
 ### Model residency
 
-Protocol 1 clients can opt in when the top-level `gpuResidency` boolean is true
-(CUDA selected and available). Treat a missing field as false. Optional
-`gpuMemoryGb` reports total memory in GiB on the first visible CUDA device.
-It is omitted if the query fails. Free memory and model fit remain unknown.
+Treat missing `gpuResidency` as false. At startup the service checks the CUDA
+provider and first visible CUDA device without loading models. Optional
+`gpuMemoryGb` reports total memory in GiB if known, not free memory.
 
-Send `X-PhotoMap-AI-Residency: shared` on each CUDA image prediction to keep
-the models in that request together. The service unloads models outside the
-requested set and loads missing ones as their turn comes. Inference stays serial.
-Without this header, including for older clients, GPU image tasks keep one model
-at a time. Text search reuses an already resident matching search model without
-evicting its peers, even without the header. A miss follows normal loading rules.
+When supported, send `X-PhotoMap-AI-Residency: shared` on CUDA image requests.
+Include only unfinished tasks. Inference stays serial. Each task retains its
+most recent model (three total). Skipping a task neither runs it nor resets
+its idle timer. Release after completion, cancellation or before switching to
+memory-saving mode. Without opt-in, GPU inference loads one model at a time.
+Single search (text or image) and OCR requests can reuse a matching resident
+model without evicting peers. A miss follows ordinary loading rules.
 
-For requests with that exact value, check the HTTP status first. On success the
-same response header reports `shared` for shared execution or `fallback` for
-ordinary execution, including text and non-CUDA requests. On `out_of_memory`,
-`worker_exited` or `device_unavailable` during shared execution, the service
-unloads all models, retries the failed task once on the same model and device,
-and finishes the request in ordinary mode. A failed retry returns an error.
-Errors can also carry `fallback` or omit the header entirely.
+Check HTTP status first. Only successful shared image requests report
+`X-PhotoMap-AI-Residency: shared` or `fallback`. On memory exhaustion, worker
+exit or device unavailability the service unloads all models, retries the
+failed task once on the same model and device and finishes in single-model
+mode. Only successful downgrades carry `fallback` and
+`X-PhotoMap-AI-Fallback-Reason` (`oom`, `worker-exit`, `device-unavailable`
+or `other` for an unspecified cause). Only `oom` indicates memory exhaustion.
+Keep successful results and use ordinary mode for the rest of the run.
+If any task ultimately fails, the whole request fails. Errors return no
+partial results and neither residency nor fallback-reason headers.
 
 Authenticated `POST /v1/release` needs no body. It waits for inference, unloads
 all resident models across the service and returns `{"released":true}` even

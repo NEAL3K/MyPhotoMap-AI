@@ -143,7 +143,6 @@ def create_app(
             return JSONResponse({"detail": "busy"}, 429)
         active += 1
         mode = Residency(request.headers.get(RESIDENCY) == "shared")
-        headers = {RESIDENCY: "fallback"} if mode.requested else {}
         try:
             async with asyncio.timeout(settings.timeout_seconds):
                 raw, payload = await _inputs(request)
@@ -160,18 +159,21 @@ def create_app(
                     disconnect.cancel()
                     job.cancel()
                     await asyncio.gather(job, disconnect, return_exceptions=True)
-                if mode.shared:
+                headers = {"Cache-Control": "no-store"}
+                if mode.fallback_reason:
+                    headers[RESIDENCY] = "fallback"
+                    headers["X-PhotoMap-AI-Fallback-Reason"] = mode.fallback_reason
+                elif mode.shared:
                     headers[RESIDENCY] = "shared"
                 if device is not None:
                     headers["X-PhotoMap-AI-Device"] = device
-                headers["Cache-Control"] = "no-store"
                 return JSONResponse(result, headers=headers)
         except Failure as exc:
-            return JSONResponse({"detail": exc.code}, exc.status, headers=headers)
+            return JSONResponse({"detail": exc.code}, exc.status)
         except TimeoutError:
-            return JSONResponse({"detail": "timeout"}, 504, headers=headers)
+            return JSONResponse({"detail": "timeout"}, 504)
         except Exception:
-            return JSONResponse({"detail": "inference_failed"}, 500, headers=headers)
+            return JSONResponse({"detail": "inference_failed"}, 500)
         finally:
             active -= 1
 
