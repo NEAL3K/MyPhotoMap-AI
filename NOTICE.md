@@ -17,14 +17,16 @@ copyright and authorship remain with the respective authors and contributors.
   allowlisted local adapters, managed processes, authentication and resource
   limits. Removed unused exporters, provider targets and model dependencies.
 
-The source tree contains no pretrained weights or runtime binaries. The private
-Windows x64 kit includes embedded CPython, ONNX Runtime CPU, selected dependency
-files and compiled setup and tray programs. It excludes model weights and the
-optional DirectML and CUDA runtime packages. Third-party files carry their own
-terms. In the kit, see LICENSE.txt, COMPONENTS.md, sources.json and third-party.json
-alongside this notice for the runtime licenses, origins and review status.
+The source tree contains no pretrained weights or runtime binaries. The Windows
+x64 package published on the GitHub Releases page includes embedded CPython,
+ONNX Runtime CPU, selected dependency files and compiled setup and tray programs.
+It excludes model weights and the optional DirectML and CUDA runtime packages,
+which users download themselves under their publishers' terms. Third-party files
+carry their own terms. In the package, see LICENSE.txt, COMPONENTS.md,
+sources.json and third-party.json alongside this notice for the runtime
+licenses and origins.
 
-Before external delivery, retain the notices and licenses and provide the complete
-corresponding source for the exact build under the AGPL, including to remote
-network users where applicable. The private kit and its source excerpts do not
-establish redistribution rights or constitute a complete source offer.
+The complete corresponding source is this public repository. Each package
+records its source commit in files/revision.txt. For release v0.1.0 that is the
+commit tagged v0.1.0:
+https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.1.0

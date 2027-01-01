@@ -1,9 +1,11 @@
-# Windows x64 component boundary · 2026-12-30
+# Windows x64 component boundary
 
-Internal candidate only. Attach matching complete corresponding source (including build
-and installation scripts), required notices and installation information before any
-distribution. Review network source availability under AGPL §13. The private repository
-is not a public source offer. See LICENSE, NOTICE.md, licenses/ and PROTOCOL-v1.md.
+The Windows x64 package is published on the
+[GitHub Releases page](https://github.com/NEAL3K/MyPhotoMap-AI/releases). Its
+complete corresponding source, including the build and installation scripts, is this
+public repository at the commit recorded in `files/revision.txt`. For v0.1.0 that is
+the tag [v0.1.0](https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.1.0). See LICENSE,
+NOTICE.md, licenses/ and PROTOCOL-v1.md.
 
 ## Installed materials
 
@@ -27,27 +29,25 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
 * CPython supplies vcruntime140.dll and vcruntime140_1.dll. NumPy and, when
   present, ml_dtypes and ONNX each supply a renamed msvcp140 DLL. Check the
   [Microsoft terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files/)
-  for each exact file, including upstream provenance, redistribution authority
-  and downstream terms. Do not copy system DLLs. The probe requires an available x64 VC++ runtime.
+  that apply to these files. Do not copy system DLLs. The probe requires an available x64 VC++ runtime.
 * The build-only [Roslyn compiler](https://www.nuget.org/packages/Microsoft.Net.Compilers.Toolset/4.14.0)
   targets Windows .NET Framework 4.8. packages.py pins the compiler and CPython archives.
   `../build-source/windows/build.py` records compiler arguments. Setup.exe and
   MyPhotoMap AI.exe use the adjacent Setup.cs with Uninstall.cs and Tray.cs with Models.cs
-  respectively, both with Windows.cs and icon.ico. The kit retains service code, packaging helpers and build inputs for
-  review. That excerpt cannot rebuild the kit by itself: build.py also needs
-  windows/packages.py and the Git checkout of the recorded revision. Before delivery verify the full source tree at `../revision.txt`, changes,
-  interface definitions, build and installation steps, source access and signing.
+  respectively, both with Windows.cs and icon.ico. The package keeps service code, packaging helpers and build inputs as an excerpt.
+  The excerpt cannot rebuild the package by itself: build.py also needs
+  windows/packages.py and a Git checkout of the commit in `../revision.txt`. Both
+  programs are unsigned.
 * When selected, OpenCV headless retains cv2/LICENSE.txt and cv2/LICENSE-3RD-PARTY.txt.
-  This still-image kit omits the [optional video plugin](https://github.com/opencv/opencv/blob/4.13.0/3rdparty/ffmpeg/readme.txt)
-  opencv_videoio_ffmpeg*.dll. For older kits containing it or any future inclusion,
-  check [the exact plugin build](https://github.com/opencv/opencv_3rdparty/tree/d82ad9a54a7b42a1648a9cae8fed5c2f20ea396c/ffmpeg),
-  matching sources, LGPL notices, replacement and installer hash checks before delivery.
-  Audit transitive native code and source obligations separately for all selected wheels.
+  This still-image package omits the [optional video plugin](https://github.com/opencv/opencv/blob/4.13.0/3rdparty/ffmpeg/readme.txt)
+  opencv_videoio_ffmpeg*.dll. Any future inclusion needs
+  [the exact plugin build](https://github.com/opencv/opencv_3rdparty/tree/d82ad9a54a7b42a1648a9cae8fed5c2f20ea396c/ffmpeg),
+  matching sources, LGPL notices, replacement and installer hash checks.
 
 ## Inference providers
 
 * [ONNX Runtime](https://github.com/microsoft/onnxruntime) CPU 1.32.0 lives in `cpu/`
-  (`files/runtime/cpu/` in the kit).
+  (`files/runtime/cpu/` in the package).
   Preserve LICENSE and ThirdPartyNotices.txt per variant. The two optional providers
   are acquired locally only after explicit permission. Each is installed outside
   the payload, under `components/<device>-<lock digest>` in the install root
@@ -57,12 +57,12 @@ the payload, excludes the outer Setup.exe and provides no publisher signature.
   1.24.4 contains a separate DirectML.dll. See the [build reference](https://github.com/microsoft/onnxruntime/blob/v1.24.4/cmake/external/dml.cmake)
   and [Microsoft terms](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License).
   The DLL has a different size from the NuGet x64 DLL. Confirm the exact binary's
-  provenance, notices and permission before use. No redistribution clearance inferred.
+  provenance, notices and permission before use. The package does not include it.
 * [CUDA EP](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)
   1.32.0 uses CUDA 13 and cuDNN 9, with the NVIDIA driver supplied by the machine.
   Review the exact wheels' licenses, [CUDA terms](https://docs.nvidia.com/cuda/eula/index.html)
-  and [cuDNN terms](https://docs.nvidia.com/cudnn/reference/eula/). Check redistribution,
-  proprietary and AGPL compatibility independently before any external delivery.
+  and [cuDNN terms](https://docs.nvidia.com/cudnn/reference/eula/) before installing.
+  The package does not include them.
 
 The service and its bundled model CLI own PHOTOMAP_AI_HOME, credentials, model
 validation and model license checks. To start the service and show its status, the tray
