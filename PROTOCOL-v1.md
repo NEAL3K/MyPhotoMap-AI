@@ -1,12 +1,12 @@
 # MyPhotoMap AI · protocol 1
 
-GET /ping → 200 text/plain `pong`. GET /v1/capabilities and POST /predict require
+GET /ping → 200 text/plain `pong`. GET /v1/capabilities, POST /predict and POST /v1/release require
 `Authorization: Bearer <PHOTOMAP_AI_TOKEN>`. The backend alone holds the token.
 Use an explicit loopback PHOTOMAP_AI_URL, no proxies or redirects.
 Example capabilities (illustrative identities only, never built in)
 
 ```json
-{"protocolVersion":1,"serviceVersion":"0.1.0","features":["clip","ocr","facial-recognition"],"models":[
+{"protocolVersion":1,"serviceVersion":"0.1.0","gpuResidency":false,"features":["clip","ocr","facial-recognition"],"models":[
   {"task":"clip","modelName":"sample","revision":"r1","preprocessing":"rgb-v1","dimension":768,"normalization":"l2","device":"cpu","ready":true},
   {"task":"ocr","modelName":"sample-ocr","revision":"r2","preprocessing":"upright-v1","dimension":null,"normalization":"none","device":"cpu","ready":false},
   {"task":"facial-recognition","modelName":"buffalo_l","revision":"r3","preprocessing":"align-v1","dimension":512,"normalization":"none","device":"cpu","ready":false}
@@ -23,7 +23,36 @@ successful /predict reports the verified primary provider for that request only.
 any task lacks verification the header is absent. Individual operators can still run on
 CPU. A client requiring a specific device must check this header before using the result.
 
-POST multipart/form-data, field entries contains one JSON object. Include exactly one
+### Model residency
+
+Protocol 1 clients can opt in when the top-level `gpuResidency` boolean is true
+(CUDA selected and available). Treat a missing field as false. Optional
+`gpuMemoryGb` reports total memory in GiB on the first visible CUDA device.
+It is omitted if the query fails. Free memory and model fit remain unknown.
+
+Send `X-PhotoMap-AI-Residency: shared` on each CUDA image prediction to keep
+the models in that request together. The service unloads models outside the
+requested set and loads missing ones as their turn comes. Inference stays serial.
+Without this header, including for older clients, GPU image tasks keep one model
+at a time. Text search reuses an already resident matching search model without
+evicting its peers, even without the header. A miss follows normal loading rules.
+
+For requests with that exact value, check the HTTP status first. On success the
+same response header reports `shared` for shared execution or `fallback` for
+ordinary execution, including text and non-CUDA requests. On `out_of_memory`,
+`worker_exited` or `device_unavailable` during shared execution, the service
+unloads all models, retries the failed task once on the same model and device,
+and finishes the request in ordinary mode. A failed retry returns an error.
+Errors can also carry `fallback` or omit the header entirely.
+
+Authenticated `POST /v1/release` needs no body. It waits for inference, unloads
+all resident models across the service and returns `{"released":true}` even
+when already empty. Later requests can reload models. Each model also expires
+independently after its idle timeout.
+
+### Prediction
+
+POST /predict multipart/form-data, field entries contains one JSON object. Include exactly one
 field text (nonempty UTF-8) or image (file, upright sRGB JPEG/PNG without metadata).
 Text-only URL-encoded forms are also accepted. Each field is limited to 16 KiB,
 the complete multipart request to 16 MiB, and previews to 16,777,216 pixels with
