@@ -3,8 +3,8 @@
 The Windows x64 package is published on the
 [GitHub Releases page](https://github.com/NEAL3K/MyPhotoMap-AI/releases). Its
 complete corresponding source, including the build and installation scripts, is this
-public repository at the commit recorded in `files/revision.txt`. For v0.1.0 that is
-the tag [v0.1.0](https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.1.0). See LICENSE,
+public repository at the commit recorded in `files/revision.txt`. For v0.2.0 that is
+the tag [v0.2.0](https://github.com/NEAL3K/MyPhotoMap-AI/tree/v0.2.0). See LICENSE,
 NOTICE.md, licenses/ and PROTOCOL-v1.md.
 
 ## Installed materials

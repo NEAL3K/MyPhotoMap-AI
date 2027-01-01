@@ -6,7 +6,7 @@ Use an explicit loopback PHOTOMAP_AI_URL, no proxies or redirects.
 Example capabilities (illustrative identities only, never built in)
 
 ```json
-{"protocolVersion":1,"serviceVersion":"0.1.0","gpuResidency":false,"features":["clip","ocr","facial-recognition"],"models":[
+{"protocolVersion":1,"serviceVersion":"0.2.0","gpuResidency":false,"features":["clip","ocr","facial-recognition"],"models":[
   {"task":"clip","modelName":"sample","revision":"r1","preprocessing":"rgb-v1","dimension":768,"normalization":"l2","device":"cpu","ready":true},
   {"task":"ocr","modelName":"sample-ocr","revision":"r2","preprocessing":"upright-v1","dimension":null,"normalization":"none","device":"cpu","ready":false},
   {"task":"facial-recognition","modelName":"buffalo_l","revision":"r3","preprocessing":"align-v1","dimension":512,"normalization":"none","device":"cpu","ready":false}
